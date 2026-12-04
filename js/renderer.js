@@ -213,7 +213,7 @@
     }
 
     /**
-     * Render simple visual guidance on Level 1 & Level 3 Multi-Node Network.
+     * Render simple visual guidance on Level 1, Level 3 Multi-Node Network, and Level 4 Off-Beat Dampers.
      */
     drawLevel1Hints(state) {
       if (state.phase !== "PLAYING" || !state.level) {
@@ -221,7 +221,8 @@
       }
       const isL1 = Boolean(state.level.showTutorialHints);
       const isMulti = state.network && state.network.mode === "MULTI_NODE";
-      if (!isL1 && !isMulti) {
+      const isRhythm = state.rhythm && state.rhythm.enabled;
+      if (!isL1 && !isMulti && !isRhythm) {
         return;
       }
       const ctx = this.ctx;
@@ -237,7 +238,22 @@
         "GUIDE: Move along the amber border (WASD/Arrows/Click), then step inside to trace a closed loop!";
       let accent = "#fde68a";
 
-      if (isMulti) {
+      if (isRhythm) {
+        const st = state.rhythm.hazardStatus;
+        if (state.player.recoveryTimer > 0) {
+          hintText = "RECOVERING FROM HAZARD — Wait a moment, then resume from the safe boundary!";
+          accent = "#fca5a5";
+        } else if (st === "ACTIVE") {
+          hintText = "DAMPERS ACTIVE (Off-Beat)! Crimson zones are blocked — trace around or wait for release.";
+          accent = "#fb7185";
+        } else if (st === "WARNING") {
+          hintText = "WARNING: Dampers arm on the upcoming off-beat! Clear purple damper lanes now!";
+          accent = "#fbbf24";
+        } else {
+          hintText = "DAMPERS OPEN — Carve through lanes or capture damper tiles to disarm them permanently!";
+          accent = "#c4b5fd";
+        }
+      } else if (isMulti) {
         const net = state.network;
         const evalRes = net.previewEvaluation;
         hintText = `MULTI-NODE (Controlling N${net.activeNodeIndex + 1}): TAB / 1-4 or Click node to switch  •  Align links or trace loops!`;
@@ -397,28 +413,33 @@
       if (cellType === CT.DAMPER) {
         const locked = state.dampersActive;
         const warning = state.damperWarning;
+        const pulse = 0.5 + 0.5 * Math.sin(state.elapsed * (locked ? 10 : 12));
 
-        ctx.fillStyle = locked ? "#2d1527" : "#1f2738";
+        ctx.fillStyle = locked ? "#331222" : warning ? "#2b1b35" : "#1f2738";
         ctx.fillRect(x, y, cellSize, cellSize);
 
         ctx.fillStyle = locked
-          ? "rgba(225, 29, 72, 0.34)"
+          ? `rgba(225, 29, 72, ${0.32 + pulse * 0.22})`
           : warning
-          ? "rgba(244, 114, 182, 0.22)"
+          ? `rgba(245, 158, 11, ${0.18 + pulse * 0.22})`
           : "rgba(168, 85, 247, 0.14)";
         ctx.fillRect(x + inset, y + inset, cellSize - inset * 2, cellSize - inset * 2);
 
         ctx.strokeStyle = locked
           ? "#fb7185"
           : warning
-          ? "#f472b6"
-          : "rgba(192, 132, 252, 0.6)";
-        ctx.lineWidth = locked ? 1.5 : 1;
+          ? "#fbbf24"
+          : "rgba(192, 132, 252, 0.55)";
+        ctx.lineWidth = locked ? 2.2 : warning ? 1.8 : 1;
         ctx.strokeRect(x + inset + 0.5, y + inset + 0.5, cellSize - inset * 2 - 1, cellSize - inset * 2 - 1);
 
         // Damper acoustic symbol
-        ctx.strokeStyle = locked ? "rgba(255, 228, 230, 0.7)" : "rgba(216, 180, 254, 0.55)";
-        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = locked
+          ? "rgba(255, 228, 230, 0.9)"
+          : warning
+          ? "rgba(253, 230, 138, 0.85)"
+          : "rgba(216, 180, 254, 0.55)";
+        ctx.lineWidth = locked ? 1.8 : 1.4;
         const pad = cellSize * 0.28;
         ctx.beginPath();
         if (locked) {
@@ -426,6 +447,8 @@
           ctx.lineTo(x + cellSize - pad, y + cellSize - pad);
           ctx.moveTo(x + cellSize - pad, y + pad);
           ctx.lineTo(x + pad, y + cellSize - pad);
+        } else if (warning) {
+          ctx.arc(x + cellSize * 0.5, y + cellSize * 0.5, cellSize * (0.16 + pulse * 0.08), 0, Math.PI * 2);
         } else {
           ctx.arc(x + cellSize * 0.5, y + cellSize * 0.5, cellSize * 0.16, 0, Math.PI * 2);
         }
@@ -1155,8 +1178,9 @@
       ctx.fillText(state.level.name.toUpperCase(), pad, midY + 7);
 
       // 2. Territory Telemetry: Captured, Target, Remaining & Progress Bar (center)
-      const centerX = compact ? width * 0.41 : width * 0.42;
-      const barW = compact ? Math.min(108, width * 0.2) : Math.min(240, width * 0.24);
+      const hasRhythm = state.rhythm && state.rhythm.enabled;
+      const centerX = compact ? width * 0.41 : hasRhythm ? width * 0.325 : width * 0.42;
+      const barW = compact ? Math.min(108, width * 0.2) : hasRhythm ? Math.min(184, width * 0.16) : Math.min(240, width * 0.24);
       const barH = 10;
       const barX = centerX - barW * 0.5;
       const barY = midY + 7;
@@ -1167,6 +1191,8 @@
       ctx.fillText(
         compact
           ? `CAP ${state.capturedCount} / TGT ${state.level.targetCells} · REM ${remaining}`
+          : hasRhythm
+          ? `CAPTURED ${state.capturedCount} / ${state.level.targetCells}  ·  REM ${remaining}`
           : `CAPTURED: ${state.capturedCount}  ·  TARGET: ${state.level.targetCells}  ·  REMAINING: ${remaining}`,
         centerX,
         midY - 12
@@ -1186,8 +1212,8 @@
       const net = state.network || { traceState: "INACTIVE", nodeCount: 2, activeNodeIndex: 1, mode: "TWO_NODE" };
       const traceState = net.traceState || "INACTIVE";
       const nodeCount = net.nodeCount || 2;
-      const badgeW = compact ? 76 : net.mode === "MULTI_NODE" ? 132 : 116;
-      const badgeX = centerX + barW * 0.5 + (compact ? 48 : 84);
+      const badgeW = compact ? 76 : net.mode === "MULTI_NODE" ? 132 : hasRhythm ? 104 : 116;
+      const badgeX = centerX + barW * 0.5 + (compact ? 48 : hasRhythm ? 74 : 84);
       const badgeH = 42;
       const badgeY = midY - badgeH * 0.5;
 
@@ -1222,6 +1248,60 @@
       ctx.fillStyle = statusPalette.text;
       ctx.font = `800 ${compact ? 11 : 13.5}px Inter, Segoe UI, sans-serif`;
       ctx.fillText(traceState, badgeX, badgeY + 29);
+
+      // Off-Beat Hazard Status & Rhythm Timing Bar (Level 4+)
+      if (hasRhythm && !compact) {
+        const r = state.rhythm;
+        const rhyW = 148;
+        const rhyH = 42;
+        const rhyX = badgeX + badgeW * 0.5 + 14;
+        const rhyY = midY - rhyH * 0.5;
+        const st = r.hazardStatus;
+
+        const hazColor =
+          st === "ACTIVE" ? "#fb7185" : st === "WARNING" ? "#fbbf24" : "#c4b5fd";
+        const hazBg =
+          st === "ACTIVE"
+            ? "rgba(225, 29, 72, 0.22)"
+            : st === "WARNING"
+            ? "rgba(245, 158, 11, 0.18)"
+            : "rgba(139, 92, 246, 0.14)";
+
+        ctx.fillStyle = hazBg;
+        this.roundRect(ctx, rhyX, rhyY, rhyW, rhyH, 8);
+        ctx.fill();
+        ctx.strokeStyle = hazColor;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+
+        ctx.textAlign = "center";
+        ctx.fillStyle = hazColor;
+        ctx.font = "800 10px Inter, Segoe UI, sans-serif";
+        ctx.fillText(`DAMPERS: ${st}`, rhyX + rhyW * 0.5, rhyY + 13);
+
+        // Rhythm measure bar (0 .. cycleBeats) showing off-beat active zone
+        const trackX = rhyX + 12;
+        const trackW = rhyW - 24;
+        const trackY = rhyY + 25;
+        const trackH = 7;
+        ctx.fillStyle = "#0f172a";
+        this.roundRect(ctx, trackX, trackY, trackW, trackH, 3);
+        ctx.fill();
+
+        const warnX = trackX + (r.warningStartBeat / r.cycleBeats) * trackW;
+        const actX = trackX + (r.activeStartBeat / r.cycleBeats) * trackW;
+        const endX = trackX + (r.activeEndBeat / r.cycleBeats) * trackW;
+
+        ctx.fillStyle = "rgba(245, 158, 11, 0.45)";
+        ctx.fillRect(warnX, trackY, actX - warnX, trackH);
+        ctx.fillStyle = "rgba(244, 63, 94, 0.7)";
+        ctx.fillRect(actX, trackY, endX - actX, trackH);
+
+        // Moving playhead needle synced to rhythm
+        const playX = trackX + (r.measureBeat / r.cycleBeats) * trackW;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(playX - 1.5, trackY - 2, 3, trackH + 4);
+      }
 
       // 3. Score, Integrity, Beat & Action Buttons (right)
       const rightEdge = width - pad;
@@ -1418,7 +1498,7 @@
       if (state.phase === "TITLE") {
         bodyLines = [
           "Trace connected planimeter boundaries across the marimba deck.",
-          `Reach the exact Target Territory (${state.level.targetCells} cells on Stage 1) to unlock the next stage.`,
+          `Reach the exact Target Territory (${state.level.targetCells} cells on Stage ${state.level.id}) to unlock the next stage.`,
           "Select an unlocked stage below or press SPACE to start:"
         ];
         ctaLabel = `PLAY STAGE ${state.level.id} (SPACE / CLICK)`;

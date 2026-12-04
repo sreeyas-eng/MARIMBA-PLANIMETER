@@ -78,7 +78,73 @@
     const typeA = getCellType(grid, a.cx, a.cy);
     const typeB = getCellType(grid, b.cx, b.cy);
 
+    if (dampersActive) {
+      const CT = MPP.Levels.CELL_TYPE;
+      if (
+        typeA === CT.DAMPER ||
+        typeB === CT.DAMPER ||
+        isNodeHazardous(grid, x2, y2, true)
+      ) {
+        return false;
+      }
+    }
+
     return !isCellSolid(typeA, dampersActive) || !isCellSolid(typeB, dampersActive);
+  }
+
+  /**
+   * True if an edge or node touches an active acoustic damper hazard zone.
+   */
+  function isEdgeHazardous(grid, x1, y1, x2, y2, dampersActive) {
+    if (!dampersActive) {
+      return false;
+    }
+    const CT = MPP.Levels.CELL_TYPE;
+    const [a, b] = getEdgeAdjacentCellCoords(x1, y1, x2, y2);
+    return (
+      getCellType(grid, a.cx, a.cy) === CT.DAMPER ||
+      getCellType(grid, b.cx, b.cy) === CT.DAMPER
+    );
+  }
+
+  function isNodeHazardous(grid, nx, ny, dampersActive) {
+    if (!dampersActive || !isValidNode(grid, nx, ny)) {
+      return false;
+    }
+    const CT = MPP.Levels.CELL_TYPE;
+    const neighbors = [
+      getCellType(grid, nx - 1, ny - 1),
+      getCellType(grid, nx, ny - 1),
+      getCellType(grid, nx - 1, ny),
+      getCellType(grid, nx, ny)
+    ];
+    return neighbors.some((t) => t === CT.DAMPER);
+  }
+
+  function checkTraceHitsActiveDamper(grid, traceNodes, playerPos, dampersActive) {
+    if (!dampersActive || !Array.isArray(traceNodes) || traceNodes.length === 0) {
+      return false;
+    }
+    for (let i = 0; i < traceNodes.length; i++) {
+      const n = traceNodes[i];
+      if (isNodeHazardous(grid, n.x, n.y, true)) {
+        return true;
+      }
+      if (i > 0) {
+        const prev = traceNodes[i - 1];
+        if (isEdgeHazardous(grid, prev.x, prev.y, n.x, n.y, true)) {
+          return true;
+        }
+      }
+    }
+    if (playerPos) {
+      const rx = Math.round(playerPos.x);
+      const ry = Math.round(playerPos.y);
+      if (isNodeHazardous(grid, rx, ry, true)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -982,6 +1048,9 @@
     isValidPlayableNode,
     getEdgeAdjacentCellCoords,
     isEdgeTraversable,
+    isEdgeHazardous,
+    isNodeHazardous,
+    checkTraceHitsActiveDamper,
     isEdgeInOpenField,
     isSafeBoundaryNode,
     edgeKey,

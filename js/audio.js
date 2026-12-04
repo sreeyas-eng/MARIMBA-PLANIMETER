@@ -102,6 +102,20 @@
       this.playTone(isAccent ? 220 : 165, 0.055, "sine", isAccent ? 0.028 : 0.016, 0);
     }
 
+    playOffBeatCue(isWarning) {
+      if (isWarning) {
+        this.playTone(660, 0.07, "triangle", 0.04, 0);
+      } else {
+        this.playTone(196, 0.14, "sawtooth", 0.06, 0);
+        this.playTone(293.66, 0.12, "triangle", 0.045, 0.03);
+      }
+    }
+
+    playHazardHit() {
+      this.playTone(130.81, 0.25, "sawtooth", 0.095, 0);
+      this.playTone(98.0, 0.32, "triangle", 0.09, 0.05);
+    }
+
     playLevelClear() {
       const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
       notes.forEach((f, i) => {

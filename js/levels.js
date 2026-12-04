@@ -193,6 +193,60 @@
         ];
         return createGrid(this.cols, this.rows, voidRects, voidCells, []);
       }
+    },
+    {
+      id: 4,
+      name: "Off-Beat Dampeners",
+      subtitle: "Syncopated Acoustic Hazards · Reversing Tide Currents",
+      cols: 20,
+      rows: 12,
+      bpm: 80,
+      targetCells: 28,
+      exactTargets: [6, 8, 10, 14],
+      damperIntervalBeats: 6,
+      offBeatDampers: {
+        enabled: true,
+        cycleBeats: 6,
+        warningStartBeat: 2.0,
+        activeStartBeat: 3.5, // Exact off-beat (+ of beat 4)
+        activeEndBeat: 5.5    // Exact off-beat (+ of beat 6)
+      },
+      pulseIntervalBeats: 0,
+      showTutorialHints: false,
+      networkConfig: null,
+      tideConfig: {
+        enabled: true,
+        floodDuration: 6.5,
+        ebbDuration: 6.5,
+        floodDir: { dx: 1, dy: 0, label: "FLOOD → EAST" },
+        ebbDir: { dx: -1, dy: 0, label: "EBB ← WEST" },
+        driftInterval: 2.4,
+        speedBoostWithCurrent: 1.3,
+        speedAgainstCurrent: 0.74,
+        warningSeconds: 1.5
+      },
+      spawnNode: { x: 10, y: 0 },
+      sweepers: [],
+      pulseEmitters: [],
+      buildGrid() {
+        const voidCells = [
+          [0, 0], [1, 0], [2, 0], [0, 1], [1, 1], [0, 2],
+          [17, 0], [18, 0], [19, 0], [18, 1], [19, 1], [19, 2],
+          [0, 9], [0, 10], [0, 11], [1, 10], [1, 11], [2, 11],
+          [19, 9], [18, 10], [19, 10], [17, 11], [18, 11], [19, 11]
+        ];
+        const voidRects = [
+          { x: 9, y: 5, w: 2, h: 2 }
+        ];
+        // Four symmetric acoustic damper hazard zones positioned fairly inside open lanes
+        const damperCells = [
+          [5, 3], [6, 3],
+          [13, 3], [14, 3],
+          [5, 8], [6, 8],
+          [13, 8], [14, 8]
+        ];
+        return createGrid(this.cols, this.rows, voidRects, voidCells, damperCells);
+      }
     }
   ];
 
@@ -217,6 +271,7 @@
       totalPlayable,
       exactTargets: def.exactTargets.slice(),
       damperIntervalBeats: def.damperIntervalBeats,
+      offBeatDampers: def.offBeatDampers ? { ...def.offBeatDampers } : null,
       pulseIntervalBeats: def.pulseIntervalBeats,
       showTutorialHints: Boolean(def.showTutorialHints),
       networkConfig: def.networkConfig

@@ -49,7 +49,17 @@
           targetTiltAngle: -Math.PI * 0.25,
           strikePulse: 0,
           invulnTimer: 0,
+          recoveryTimer: 0,
           bufferedDir: null
+        },
+        rhythm: {
+          enabled: false,
+          cycleBeats: 6,
+          measureBeat: 0,
+          warningStartBeat: 2.0,
+          activeStartBeat: 3.5,
+          activeEndBeat: 5.5,
+          hazardStatus: "OPEN"
         },
         sweepers: [],
         pulseRings: [],
@@ -245,8 +255,30 @@
         targetTiltAngle: -Math.PI * 0.25,
         strikePulse: 0,
         invulnTimer: 0,
+        recoveryTimer: 0,
         bufferedDir: null
       };
+
+      const obCfg = level.offBeatDampers;
+      s.rhythm = obCfg && obCfg.enabled
+        ? {
+            enabled: true,
+            cycleBeats: obCfg.cycleBeats || 6,
+            measureBeat: 0,
+            warningStartBeat: obCfg.warningStartBeat || 2.0,
+            activeStartBeat: obCfg.activeStartBeat || 3.5,
+            activeEndBeat: obCfg.activeEndBeat || 5.5,
+            hazardStatus: "OPEN"
+          }
+        : {
+            enabled: false,
+            cycleBeats: 4,
+            measureBeat: 0,
+            warningStartBeat: 0,
+            activeStartBeat: 0,
+            activeEndBeat: 0,
+            hazardStatus: "OPEN"
+          };
 
       s.sweepers = level.sweepersConfig.map((cfg) => ({ ...cfg }));
 
@@ -828,6 +860,7 @@
     updatePlayerMovement(dt) {
       const s = this.state;
       const p = s.player;
+      const grid = s.level.grid;
 
       // Smooth mallet handle tilt interpolation
       let angleDiff = p.targetTiltAngle - p.tiltAngle;
@@ -835,7 +868,11 @@
       while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
       p.tiltAngle += angleDiff * Math.min(1, dt * 14);
 
-      if (!p.moving) {
+      if (p.recoveryTimer > 0) {
+        p.recoveryTimer = Math.max(0, p.recoveryTimer - dt);
+      }
+
+      if (!p.moving && p.recoveryTimer <= 0) {
         const activeDir = this.input.getActiveDirection();
         if (activeDir) {
           p.bufferedDir = null;
@@ -871,6 +908,13 @@
             x: p.fromNode.x + (p.targetNode.x - p.fromNode.x) * t,
             y: p.fromNode.y + (p.targetNode.y - p.fromNode.y) * t
           };
+          if (
+            s.dampersActive &&
+            s.player.invulnTimer <= 0 &&
+            MPP.Collision.isEdgeHazardous(grid, p.fromNode.x, p.fromNode.y, p.targetNode.x, p.targetNode.y, true)
+          ) {
+            this.handleHazardCollision();
+          }
         }
       }
     }
@@ -885,6 +929,19 @@
       // Prevent diagonal or non-unit movement
       if (Math.abs(dx) + Math.abs(dy) !== 1) {
         this.triggerInvalidTrace("DIAGONAL MOVE BLOCKED", p.gridNode, { x: nx, y: ny });
+        return false;
+      }
+
+      if (p.recoveryTimer > 0) {
+        return false;
+      }
+
+      // Block moving across or onto active acoustic damper hazard zones
+      if (
+        MPP.Collision.isEdgeHazardous(grid, p.gridNode.x, p.gridNode.y, nx, ny, s.dampersActive) ||
+        MPP.Collision.isNodeHazardous(grid, nx, ny, s.dampersActive)
+      ) {
+        this.triggerInvalidTrace("ACTIVE DAMPER HAZARD", p.gridNode, { x: nx, y: ny });
         return false;
       }
 
@@ -1357,9 +1414,9 @@
 
         this.audio.playBeat(s.beatCount % 4 === 0);
 
-        // Toggle harmonic dampers on beat interval
+        // Legacy on-beat damper fallback when offBeatDampers is not enabled
         const dInt = s.level.damperIntervalBeats;
-        if (dInt > 0) {
+        if (dInt > 0 && !(s.rhythm && s.rhythm.enabled)) {
           const phaseBeat = s.beatCount % dInt;
           s.damperWarning = phaseBeat === dInt - 1;
           if (phaseBeat === 0) {
@@ -1384,6 +1441,132 @@
             });
           }
         }
+      }
+
+      // Continuous off-beat acoustic damper rhythm cycle (Level 4+)
+      if (s.rhythm && s.rhythm.enabled) {
+        const r = s.rhythm;
+        const prevStatus = r.hazardStatus;
+        r.measureBeat = (s.beatCount % r.cycleBeats) + s.beatProgress;
+
+        if (r.measureBeat >= r.activeStartBeat && r.measureBeat < r.activeEndBeat) {
+          r.hazardStatus = "ACTIVE";
+          s.dampersActive = true;
+          s.damperWarning = false;
+        } else if (r.measureBeat >= r.warningStartBeat && r.measureBeat < r.activeStartBeat) {
+          r.hazardStatus = "WARNING";
+          s.dampersActive = false;
+          s.damperWarning = true;
+        } else {
+          r.hazardStatus = "OPEN";
+          s.dampersActive = false;
+          s.damperWarning = false;
+        }
+
+        if (r.hazardStatus !== prevStatus) {
+          if (r.hazardStatus === "WARNING") {
+            this.audio.playOffBeatCue(true);
+          } else if (r.hazardStatus === "ACTIVE") {
+            this.audio.playOffBeatCue(false);
+            this.checkActiveDamperCollisions();
+          } else if (r.hazardStatus === "OPEN") {
+            this.audio.playStep(s.player.gridNode.x, false);
+          }
+        } else if (r.hazardStatus === "ACTIVE") {
+          this.checkActiveDamperCollisions();
+        }
+      }
+    }
+
+    /**
+     * Check whether player or active trace collides with newly active off-beat dampers.
+     */
+    checkActiveDamperCollisions() {
+      const s = this.state;
+      if (!s.dampersActive || s.player.invulnTimer > 0) {
+        return;
+      }
+      const grid = s.level.grid;
+      const traceHits = MPP.Collision.checkTraceHitsActiveDamper(
+        grid,
+        s.activeTrace,
+        s.player.renderPos,
+        true
+      );
+      const playerHits =
+        MPP.Collision.isNodeHazardous(grid, s.player.gridNode.x, s.player.gridNode.y, true) ||
+        (s.player.moving &&
+          MPP.Collision.isEdgeHazardous(
+            grid,
+            s.player.fromNode.x,
+            s.player.fromNode.y,
+            s.player.targetNode.x,
+            s.player.targetNode.y,
+            true
+          ));
+
+      if (traceHits || playerHits) {
+        this.handleHazardCollision();
+      }
+    }
+
+    /**
+     * Handle collision with an active acoustic damper: cancel unsafe trace,
+     * provide visual/audio feedback, apply penalty, and safely recover player.
+     */
+    handleHazardCollision() {
+      const s = this.state;
+      const grid = s.level.grid;
+      const origin = s.activeTrace[0] || s.level.spawnNode;
+      const safePos = !MPP.Collision.isNodeHazardous(grid, origin.x, origin.y, true)
+        ? origin
+        : MPP.Collision.findSafeSpawnNode(grid, true);
+      const brokenTrace = s.activeTrace.concat([{ x: s.player.gridNode.x, y: s.player.gridNode.y }]);
+
+      this.spawnNodeSpark(s.player.renderPos.x, s.player.renderPos.y, "#ef4444", 12);
+      for (const n of s.activeTrace) {
+        this.spawnNodeSpark(n.x, n.y, "#fb7185", 5);
+      }
+
+      s.activeTrace = [];
+      s.autoPath = [];
+      s.combo = 1;
+      s.integrity = Math.max(0, s.integrity - 1);
+      s.score = Math.max(0, s.score - 100);
+      s.shakeTime = 0.3;
+      s.shakeIntensity = 7;
+
+      s.network.traceState = "INVALID";
+      s.network.invalidTimer = 0.7;
+      s.network.invalidMessage = "DAMPER HAZARD HIT (-100 PTS)";
+      s.network.invalidGhostTrace = brokenTrace;
+      s.network.invalidSegment = null;
+      s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(grid, safePos, s.dampersActive);
+
+      s.player.moving = false;
+      s.player.moveProgress = 0;
+      s.player.bufferedDir = null;
+      s.player.gridNode = { x: safePos.x, y: safePos.y };
+      s.player.targetNode = { x: safePos.x, y: safePos.y };
+      s.player.renderPos = { x: safePos.x, y: safePos.y };
+      s.player.recoveryTimer = 0.45;
+      s.player.invulnTimer = 1.6;
+
+      this.audio.playHazardHit();
+      s.lastCaptureSummary = "DAMPER HAZARD HIT! Trace cancelled — wait for off-beat release.";
+
+      s.floatingTexts.push({
+        x: safePos.x,
+        y: Math.max(0.8, safePos.y + 0.4),
+        text: "DAMPER HIT! RECOVERING...",
+        color: "#fca5a5",
+        fontSize: 15,
+        life: 1.3,
+        maxLife: 1.3
+      });
+
+      if (s.integrity <= 0) {
+        this.setPhase("GAME_OVER");
       }
     }
 
