@@ -139,7 +139,9 @@
       this.drawGrid(state);
       this.drawCapturedPerimeter(state);
       this.drawPreviewPath(state);
+      this.drawPlanimeterNetwork(state);
       this.drawActiveTrace(state);
+      this.drawInvalidTrace(state);
       this.drawHazards(state);
       this.drawMalletPlayer(state);
       this.drawParticles(state);
@@ -413,6 +415,22 @@
         ctx.beginPath();
         ctx.arc(p.x, p.y, rBase * 1.7, 0, Math.PI * 2);
         ctx.stroke();
+      } else if (variant === "hoverInvalid") {
+        ctx.strokeStyle = "rgba(239, 68, 68, 0.85)";
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, rBase * 1.7, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (variant === "invalid") {
+        const pulse = 1 + 0.18 * Math.sin((pulsePhase || 0) * 14);
+        ctx.fillStyle = "rgba(239, 68, 68, 0.25)";
+        ctx.strokeStyle = "#ef4444";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, rBase * 1.6 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
       }
       ctx.restore();
     }
@@ -478,7 +496,8 @@
         return;
       }
 
-      this.drawPlanimeterNode(state.hoverNode.x, state.hoverNode.y, "hover", state.elapsed);
+      const hoverVariant = state.previewValid ? "hover" : "hoverInvalid";
+      this.drawPlanimeterNode(state.hoverNode.x, state.hoverNode.y, hoverVariant, state.elapsed);
 
       if (state.previewPath && state.previewPath.length > 0) {
         let prev = state.player.gridNode;
@@ -493,18 +512,71 @@
       }
     }
 
+    /**
+     * Draw the two-node planimeter network (Anchor Node A <-> Mallet Tracer Node B)
+     * with distinct visual states for INACTIVE, ACTIVE, and INVALID.
+     */
+    drawPlanimeterNetwork(state) {
+      const net = state.network;
+      if (!net) {
+        return;
+      }
+
+      const a = net.anchorRenderPos;
+      const b = state.player.renderPos;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const hasSpan = dx * dx + dy * dy > 0.002;
+
+      if (net.traceState === "INACTIVE") {
+        if (hasSpan) {
+          this.drawBoundarySegment(a.x, a.y, b.x, b.y, {
+            color: "rgba(245, 176, 65, 0.72)",
+            width: 3,
+            dash: [6, 4],
+            glow: "rgba(245, 176, 65, 0.35)",
+            glowBlur: 6
+          });
+        }
+        this.drawPlanimeterNode(a.x, a.y, "anchor", state.elapsed);
+      } else if (net.traceState === "ACTIVE") {
+        if (hasSpan) {
+          // Planimeter geometric arm connecting Anchor A directly to Tracer B
+          this.drawBoundarySegment(a.x, a.y, b.x, b.y, {
+            color: "rgba(245, 176, 65, 0.36)",
+            width: 1.8,
+            dash: [5, 6]
+          });
+        }
+        this.drawPlanimeterNode(a.x, a.y, "anchor", state.elapsed);
+      } else if (net.traceState === "INVALID") {
+        if (hasSpan) {
+          this.drawBoundarySegment(a.x, a.y, b.x, b.y, {
+            color: "rgba(239, 68, 68, 0.65)",
+            width: 2.5,
+            dash: [4, 4]
+          });
+        }
+        this.drawPlanimeterNode(a.x, a.y, "invalid", state.elapsed);
+      }
+    }
+
     drawActiveTrace(state) {
       const trace = state.activeTrace;
       if (!trace || trace.length === 0) {
         return;
       }
 
+      const isInvalid = state.network && state.network.traceState === "INVALID";
+      const lineColor = isInvalid ? "#ef4444" : "#22d3ee";
+      const glowColor = isInvalid ? "rgba(239, 68, 68, 0.8)" : "rgba(34, 211, 238, 0.75)";
+
       // Draw segments connecting planimeter nodes
       for (let i = 0; i < trace.length - 1; i++) {
         this.drawBoundarySegment(trace[i].x, trace[i].y, trace[i + 1].x, trace[i + 1].y, {
-          color: "#22d3ee",
+          color: lineColor,
           width: 3.5,
-          glow: "rgba(34, 211, 238, 0.75)",
+          glow: glowColor,
           glowBlur: 10
         });
       }
@@ -521,18 +593,64 @@
           state.player.renderPos.x,
           state.player.renderPos.y,
           {
-            color: "#67e8f9",
+            color: isInvalid ? "#fca5a5" : "#67e8f9",
             width: 3.5,
-            glow: "rgba(34, 211, 238, 0.7)",
+            glow: glowColor,
             glowBlur: 10
           }
         );
       }
 
       // Draw anchor node + connected trace nodes
-      this.drawPlanimeterNode(trace[0].x, trace[0].y, "anchor", state.elapsed);
+      this.drawPlanimeterNode(trace[0].x, trace[0].y, isInvalid ? "invalid" : "anchor", state.elapsed);
       for (let i = 1; i < trace.length; i++) {
-        this.drawPlanimeterNode(trace[i].x, trace[i].y, "trace", state.elapsed + i * 0.2);
+        this.drawPlanimeterNode(
+          trace[i].x,
+          trace[i].y,
+          isInvalid ? "invalid" : "trace",
+          state.elapsed + i * 0.2
+        );
+      }
+    }
+
+    drawInvalidTrace(state) {
+      const net = state.network;
+      if (!net || net.traceState !== "INVALID" || net.invalidTimer <= 0) {
+        return;
+      }
+
+      if (net.invalidGhostTrace && net.invalidGhostTrace.length >= 2) {
+        for (let i = 0; i < net.invalidGhostTrace.length - 1; i++) {
+          const p1 = net.invalidGhostTrace[i];
+          const p2 = net.invalidGhostTrace[i + 1];
+          this.drawBoundarySegment(p1.x, p1.y, p2.x, p2.y, {
+            color: "#ef4444",
+            width: 3.5,
+            dash: [6, 4],
+            glow: "rgba(239, 68, 68, 0.75)",
+            glowBlur: 10
+          });
+          this.drawPlanimeterNode(p1.x, p1.y, "invalid", state.elapsed);
+        }
+        const last = net.invalidGhostTrace[net.invalidGhostTrace.length - 1];
+        this.drawPlanimeterNode(last.x, last.y, "invalid", state.elapsed);
+      }
+
+      if (net.invalidSegment) {
+        this.drawBoundarySegment(
+          net.invalidSegment.from.x,
+          net.invalidSegment.from.y,
+          net.invalidSegment.to.x,
+          net.invalidSegment.to.y,
+          {
+            color: "#ef4444",
+            width: 3.5,
+            dash: [4, 4],
+            glow: "rgba(239, 68, 68, 0.85)",
+            glowBlur: 10
+          }
+        );
+        this.drawPlanimeterNode(net.invalidSegment.to.x, net.invalidSegment.to.y, "invalid", state.elapsed);
       }
     }
 
@@ -626,8 +744,11 @@
       const { player, activeTrace, elapsed } = state;
       const pos = this.gridToScreen(player.renderPos.x, player.renderPos.y);
       const { cellSize } = this.layout;
-      const headR = Math.max(6, cellSize * 0.24);
-      const isTracing = activeTrace.length > 0;
+      const bounceScale = 1 + 0.14 * player.strikePulse;
+      const headR = Math.max(6, cellSize * 0.24) * bounceScale;
+      const traceState = state.network ? state.network.traceState : "INACTIVE";
+      const isTracing = traceState === "ACTIVE" || activeTrace.length > 0;
+      const isInvalid = traceState === "INVALID";
 
       // Invulnerability blink
       if (player.invulnTimer > 0 && Math.floor(elapsed * 16) % 2 === 0) {
@@ -683,7 +804,11 @@
         pos.y,
         headR
       );
-      if (isTracing) {
+      if (isInvalid) {
+        headGrad.addColorStop(0, "#fef2f2");
+        headGrad.addColorStop(0.5, "#ef4444");
+        headGrad.addColorStop(1, "#991b1b");
+      } else if (isTracing) {
         headGrad.addColorStop(0, "#ecfeff");
         headGrad.addColorStop(0.5, "#22d3ee");
         headGrad.addColorStop(1, "#0e7490");
@@ -696,7 +821,7 @@
       ctx.beginPath();
       ctx.arc(pos.x, pos.y, headR, 0, Math.PI * 2);
       ctx.fillStyle = headGrad;
-      ctx.shadowColor = isTracing ? "#22d3ee" : "#f5b041";
+      ctx.shadowColor = isInvalid ? "#ef4444" : isTracing ? "#22d3ee" : "#f5b041";
       ctx.shadowBlur = 12;
       ctx.fill();
 
@@ -927,9 +1052,12 @@
       ctx.font = `500 ${width < 680 ? 10 : 12}px Inter, Segoe UI, sans-serif`;
 
       let msg =
-        "Move: WASD / Arrows or Click Grid  •  Trace closed loops to capture exact area  •  Z: Retract  •  P: Pause  •  R: Restart";
-      if (state.activeTrace.length > 0) {
-        msg = `TRACING PLANIMETER (${state.activeTrace.length} nodes) — Close back to boundary or self-loop to capture!`;
+        "NETWORK: INACTIVE (On Boundary)  •  WASD/Arrows or Click Grid to move  •  Step inside to trace  •  Z: Retract  •  P: Pause";
+      if (state.network && state.network.traceState === "INVALID") {
+        msg = `TRACE: INVALID — ${state.network.invalidMessage || "Move rejected"}`;
+        ctx.fillStyle = "#fca5a5";
+      } else if (state.activeTrace.length > 0) {
+        msg = `TRACE: ACTIVE (${state.activeTrace.length} nodes) — Return to starting node or boundary to close loop`;
         ctx.fillStyle = "#67e8f9";
       } else if (state.lastCaptureSummary) {
         msg = state.lastCaptureSummary;

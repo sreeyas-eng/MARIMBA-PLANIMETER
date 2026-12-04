@@ -93,6 +93,11 @@
       this.playTone(110.0, 0.28, "triangle", 0.09, 0.04);
     }
 
+    playInvalid() {
+      this.playTone(164.81, 0.09, "square", 0.04, 0);
+      this.playTone(130.81, 0.12, "triangle", 0.045, 0.045);
+    }
+
     playBeat(isAccent) {
       this.playTone(isAccent ? 220 : 165, 0.055, "sine", isAccent ? 0.028 : 0.016, 0);
     }

@@ -29,6 +29,22 @@
   }
 
   /**
+   * A grid node is playable/reachable only if at least one of its 4 touching cells is non-solid.
+   */
+  function isValidPlayableNode(grid, nx, ny, dampersActive) {
+    if (!isValidNode(grid, nx, ny)) {
+      return false;
+    }
+    const neighbors = [
+      getCellType(grid, nx - 1, ny - 1),
+      getCellType(grid, nx, ny - 1),
+      getCellType(grid, nx - 1, ny),
+      getCellType(grid, nx, ny)
+    ];
+    return neighbors.some((t) => !isCellSolid(t, dampersActive));
+  }
+
+  /**
    * Returns the two cells adjacent to the unit edge (x1,y1)-(x2,y2).
    */
   function getEdgeAdjacentCellCoords(x1, y1, x2, y2) {
@@ -118,26 +134,47 @@
   }
 
   /**
-   * Shortest orthogonal path between two grid nodes for mouse click-to-move.
-   * Avoids stepping onto activeTrace nodes (except allowing closing onto trace[0] or loop-closing).
+   * Check whether an undirected unit edge already appears in the active trace.
    */
-  function findNodePath(grid, start, goal, activeTrace, dampersActive) {
-    if (start.x === goal.x && start.y === goal.y) {
-      return [];
+  function isEdgeInTrace(trace, x1, y1, x2, y2) {
+    if (!Array.isArray(trace) || trace.length < 2) {
+      return false;
     }
-    if (!isValidNode(grid, goal.x, goal.y)) {
-      return [];
+    const target = edgeKey(x1, y1, x2, y2);
+    for (let i = 0; i < trace.length - 1; i++) {
+      if (edgeKey(trace[i].x, trace[i].y, trace[i + 1].x, trace[i + 1].y) === target) {
+        return true;
+      }
     }
+    return false;
+  }
 
+  /**
+   * Internal BFS helper supporting optional boundary-only edge restriction.
+   */
+  function runNodePathBFS(grid, start, goal, activeTrace, dampersActive, boundaryEdgesOnly) {
+    const goalKey = `${goal.x},${goal.y}`;
     const blockedNodes = new Set();
-    if (Array.isArray(activeTrace) && activeTrace.length > 1) {
-      // Disallow immediate step back onto previous node; allow self-loop closure on earlier nodes only as final goal
-      const prev = activeTrace[activeTrace.length - 2];
-      blockedNodes.add(`${prev.x},${prev.y}`);
-      for (let i = 1; i < activeTrace.length - 2; i++) {
+    const traceEdges = new Set();
+
+    if (Array.isArray(activeTrace) && activeTrace.length > 0) {
+      for (let i = 0; i < activeTrace.length - 1; i++) {
+        traceEdges.add(
+          edgeKey(activeTrace[i].x, activeTrace[i].y, activeTrace[i + 1].x, activeTrace[i + 1].y)
+        );
+      }
+      if (activeTrace.length >= 2) {
+        const prev = activeTrace[activeTrace.length - 2];
+        if (`${prev.x},${prev.y}` === goalKey) {
+          return [];
+        }
+        blockedNodes.add(`${prev.x},${prev.y}`);
+      }
+      for (let i = 0; i < activeTrace.length - 2; i++) {
         const n = activeTrace[i];
-        if (n.x !== goal.x || n.y !== goal.y) {
-          blockedNodes.add(`${n.x},${n.y}`);
+        const nKey = `${n.x},${n.y}`;
+        if (nKey !== goalKey) {
+          blockedNodes.add(nKey);
         }
       }
     }
@@ -145,7 +182,6 @@
     const queue = [start];
     const parent = new Map();
     const startKey = `${start.x},${start.y}`;
-    const goalKey = `${goal.x},${goal.y}`;
     parent.set(startKey, null);
 
     const dirs = [
@@ -178,7 +214,13 @@
         if (parent.has(nKey) || blockedNodes.has(nKey)) {
           continue;
         }
+        if (traceEdges.has(edgeKey(curr.x, curr.y, nx, ny))) {
+          continue;
+        }
         if (!isEdgeTraversable(grid, curr.x, curr.y, nx, ny, dampersActive)) {
+          continue;
+        }
+        if (boundaryEdgesOnly && isEdgeInOpenField(grid, curr.x, curr.y, nx, ny, dampersActive)) {
           continue;
         }
         parent.set(nKey, currKey);
@@ -187,6 +229,34 @@
     }
 
     return [];
+  }
+
+  /**
+   * Shortest orthogonal path between two grid nodes for mouse click-to-move.
+   * When repositioning between two safe boundary nodes in INACTIVE mode,
+   * prefers staying along safe boundary edges before crossing open playable space.
+   */
+  function findNodePath(grid, start, goal, activeTrace, dampersActive) {
+    if (start.x === goal.x && start.y === goal.y) {
+      return [];
+    }
+    if (!isValidPlayableNode(grid, goal.x, goal.y, dampersActive)) {
+      return [];
+    }
+
+    const isInactiveReposition =
+      (!activeTrace || activeTrace.length === 0) &&
+      isSafeBoundaryNode(grid, start.x, start.y, dampersActive) &&
+      isSafeBoundaryNode(grid, goal.x, goal.y, dampersActive);
+
+    if (isInactiveReposition) {
+      const safePath = runNodePathBFS(grid, start, goal, activeTrace, dampersActive, true);
+      if (safePath.length > 0) {
+        return safePath;
+      }
+    }
+
+    return runNodePathBFS(grid, start, goal, activeTrace, dampersActive, false);
   }
 
   /**
@@ -441,16 +511,41 @@
     return { x: 0, y: 0 };
   }
 
+  /**
+   * Find an adjacent safe boundary node for pairing the two-node planimeter anchor.
+   */
+  function findAdjacentSafeNode(grid, node, dampersActive) {
+    const dirs = [
+      { dx: -1, dy: 0 },
+      { dx: 1, dy: 0 },
+      { dx: 0, dy: -1 },
+      { dx: 0, dy: 1 }
+    ];
+    for (const d of dirs) {
+      const nx = node.x + d.dx;
+      const ny = node.y + d.dy;
+      if (
+        isEdgeTraversable(grid, node.x, node.y, nx, ny, dampersActive) &&
+        isSafeBoundaryNode(grid, nx, ny, dampersActive)
+      ) {
+        return { x: nx, y: ny };
+      }
+    }
+    return { x: node.x, y: node.y };
+  }
+
   MPP.Collision = {
     getCellType,
     isCellSolid,
     isCellUncapturedPlayable,
     isValidNode,
+    isValidPlayableNode,
     getEdgeAdjacentCellCoords,
     isEdgeTraversable,
     isEdgeInOpenField,
     isSafeBoundaryNode,
     edgeKey,
+    isEdgeInTrace,
     findNodePath,
     computePolygonArea,
     isPointInPolygon,
@@ -458,6 +553,7 @@
     solveSelfLoopCapture,
     checkSweeperHitsTrace,
     checkPulseRingHitsTrace,
-    findSafeSpawnNode
+    findSafeSpawnNode,
+    findAdjacentSafeNode
   };
 })(window);

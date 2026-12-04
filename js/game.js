@@ -22,9 +22,19 @@
         maxIntegrity: 3,
         capturedCount: 0,
         activeTrace: [],
+        network: {
+          anchorNode: { x: 0, y: 0 },
+          anchorRenderPos: { x: 0, y: 0 },
+          traceState: "INACTIVE",
+          invalidTimer: 0,
+          invalidMessage: "",
+          invalidSegment: null,
+          invalidGhostTrace: []
+        },
         autoPath: [],
         hoverNode: null,
         previewPath: [],
+        previewValid: true,
         player: {
           gridNode: { x: 0, y: 0 },
           fromNode: { x: 0, y: 0 },
@@ -76,6 +86,7 @@
       s.activeTrace = [];
       s.autoPath = [];
       s.previewPath = [];
+      s.previewValid = true;
       s.dampersActive = false;
       s.damperWarning = false;
       s.beatTimer = 0;
@@ -92,6 +103,17 @@
       if (!MPP.Collision.isSafeBoundaryNode(level.grid, spawn.x, spawn.y, false)) {
         spawn = MPP.Collision.findSafeSpawnNode(level.grid, false);
       }
+
+      const anchor = MPP.Collision.findAdjacentSafeNode(level.grid, spawn, false);
+      s.network = {
+        anchorNode: { x: anchor.x, y: anchor.y },
+        anchorRenderPos: { x: anchor.x, y: anchor.y },
+        traceState: "INACTIVE",
+        invalidTimer: 0,
+        invalidMessage: "",
+        invalidSegment: null,
+        invalidGhostTrace: []
+      };
 
       s.player = {
         gridNode: { x: spawn.x, y: spawn.y },
@@ -139,6 +161,7 @@
         s.exactFlashTimer = Math.max(0, s.exactFlashTimer - dt);
       }
 
+      this.updateNetworkState(dt);
       this.updateParticles(dt);
       this.updateFloatingTexts(dt);
 
@@ -270,11 +293,62 @@
       }
     }
 
+    updateNetworkState(dt) {
+      const s = this.state;
+      const net = s.network;
+
+      // Smoothly interpolate two-node planimeter anchor position
+      const lerpRate = Math.min(1, dt * 12);
+      net.anchorRenderPos.x += (net.anchorNode.x - net.anchorRenderPos.x) * lerpRate;
+      net.anchorRenderPos.y += (net.anchorNode.y - net.anchorRenderPos.y) * lerpRate;
+
+      if (net.invalidTimer > 0) {
+        net.invalidTimer = Math.max(0, net.invalidTimer - dt);
+        net.traceState = "INVALID";
+        if (net.invalidTimer === 0) {
+          net.invalidSegment = null;
+          net.invalidGhostTrace = [];
+          net.invalidMessage = "";
+          net.traceState = s.activeTrace.length > 0 ? "ACTIVE" : "INACTIVE";
+        }
+      } else {
+        net.traceState = s.activeTrace.length > 0 ? "ACTIVE" : "INACTIVE";
+      }
+    }
+
+    triggerInvalidTrace(reason, fromNode, toNode, ghostTrace) {
+      const s = this.state;
+      const net = s.network;
+      net.traceState = "INVALID";
+      net.invalidTimer = 0.55;
+      net.invalidMessage = reason;
+      net.invalidSegment = fromNode && toNode ? { from: { ...fromNode }, to: { ...toNode } } : null;
+      net.invalidGhostTrace = Array.isArray(ghostTrace) ? ghostTrace.map((n) => ({ ...n })) : [];
+
+      s.shakeTime = Math.max(s.shakeTime, 0.16);
+      s.shakeIntensity = Math.max(s.shakeIntensity, 4);
+      s.lastCaptureSummary = `INVALID TRACE: ${reason}`;
+
+      const fxNode = toNode || fromNode || s.player.gridNode;
+      this.spawnNodeSpark(fxNode.x, fxNode.y, "#ef4444", 6);
+      s.floatingTexts.push({
+        x: fxNode.x,
+        y: Math.max(0.5, fxNode.y - 0.2),
+        text: reason,
+        color: "#fca5a5",
+        fontSize: 13,
+        life: 0.9,
+        maxLife: 0.9
+      });
+      this.audio.playInvalid();
+    }
+
     updateHoverPreview() {
       const s = this.state;
       if (s.phase !== "PLAYING" || !this.input.pointer.inside) {
         s.hoverNode = null;
         s.previewPath = [];
+        s.previewValid = true;
         return;
       }
       const node = this.renderer.screenToGridNode(
@@ -284,30 +358,42 @@
       if (!node) {
         s.hoverNode = null;
         s.previewPath = [];
+        s.previewValid = true;
         return;
       }
       s.hoverNode = node;
 
-      if (
-        !s.player.moving &&
-        (node.x !== s.player.gridNode.x || node.y !== s.player.gridNode.y)
-      ) {
-        s.previewPath = MPP.Collision.findNodePath(
-          s.level.grid,
-          s.player.gridNode,
-          node,
-          s.activeTrace,
-          s.dampersActive
-        );
-      } else {
+      if (node.x === s.player.gridNode.x && node.y === s.player.gridNode.y) {
         s.previewPath = [];
+        s.previewValid = true;
+        return;
       }
+
+      if (!MPP.Collision.isValidPlayableNode(s.level.grid, node.x, node.y, s.dampersActive)) {
+        s.previewPath = [];
+        s.previewValid = false;
+        return;
+      }
+
+      const path = MPP.Collision.findNodePath(
+        s.level.grid,
+        s.player.gridNode,
+        node,
+        s.activeTrace,
+        s.dampersActive
+      );
+      s.previewPath = path;
+      s.previewValid = path.length > 0;
     }
 
     commandMoveToNode(targetNode) {
       const s = this.state;
       const startNode = s.player.moving ? s.player.targetNode : s.player.gridNode;
       if (targetNode.x === startNode.x && targetNode.y === startNode.y) {
+        return;
+      }
+      if (!MPP.Collision.isValidPlayableNode(s.level.grid, targetNode.x, targetNode.y, s.dampersActive)) {
+        this.triggerInvalidTrace("OUTSIDE PLAYABLE GRID", startNode, targetNode);
         return;
       }
       const path = MPP.Collision.findNodePath(
@@ -319,6 +405,8 @@
       );
       if (path.length > 0) {
         s.autoPath = path;
+      } else {
+        this.triggerInvalidTrace("CANNOT OVERLAP / BLOCKED", startNode, targetNode);
       }
     }
 
@@ -332,16 +420,24 @@
         const origin = s.activeTrace.pop();
         s.player.gridNode = { ...origin };
         s.player.renderPos = { ...origin };
+        s.network.traceState = "INACTIVE";
+        s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(s.level.grid, origin, s.dampersActive);
         return;
       }
-      const prev = s.activeTrace.pop();
+      s.activeTrace.pop();
+      const prev = s.activeTrace[s.activeTrace.length - 1];
       s.player.gridNode = { ...prev };
       s.player.renderPos = { ...prev };
       s.player.strikePulse = 0.8;
-      if (s.activeTrace.length === 1 && MPP.Collision.isSafeBoundaryNode(s.level.grid, prev.x, prev.y, s.dampersActive)) {
+      if (
+        s.activeTrace.length === 1 &&
+        MPP.Collision.isSafeBoundaryNode(s.level.grid, prev.x, prev.y, s.dampersActive)
+      ) {
         s.activeTrace = [];
+        s.network.traceState = "INACTIVE";
+        s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(s.level.grid, prev, s.dampersActive);
       }
-      this.audio.playStep(prev.x, false);
+      this.audio.playStep(prev.x, s.activeTrace.length > 0);
     }
 
     updatePlayerMovement(dt) {
@@ -395,19 +491,39 @@
       const nx = p.gridNode.x + dx;
       const ny = p.gridNode.y + dy;
 
-      if (!MPP.Collision.isEdgeTraversable(grid, p.gridNode.x, p.gridNode.y, nx, ny, s.dampersActive)) {
+      // Prevent diagonal or non-unit movement
+      if (Math.abs(dx) + Math.abs(dy) !== 1) {
+        this.triggerInvalidTrace("DIAGONAL MOVE BLOCKED", p.gridNode, { x: nx, y: ny });
         return false;
       }
 
-      // Disallow immediate 180-degree reversal onto active trace's previous node
+      if (!MPP.Collision.isEdgeTraversable(grid, p.gridNode.x, p.gridNode.y, nx, ny, s.dampersActive)) {
+        this.triggerInvalidTrace("OUTSIDE PLAYABLE GRID", p.gridNode, { x: nx, y: ny });
+        return false;
+      }
+
+      // Disallow immediate 180-degree reversal or re-tracing an existing active trace edge
       if (s.activeTrace.length >= 2) {
         const prev = s.activeTrace[s.activeTrace.length - 2];
         if (prev.x === nx && prev.y === ny) {
+          this.triggerInvalidTrace("CANNOT BACKTRACK OVER TRACE", p.gridNode, { x: nx, y: ny });
+          return false;
+        }
+        if (MPP.Collision.isEdgeInTrace(s.activeTrace, p.gridNode.x, p.gridNode.y, nx, ny)) {
+          this.triggerInvalidTrace("CANNOT OVERLAP TRACE", p.gridNode, { x: nx, y: ny });
           return false;
         }
       }
 
-      // If starting an interior excursion from a safe boundary, anchor origin node
+      // Prevent crossing into non-closing intermediate nodes of activeTrace
+      if (s.activeTrace.length >= 3) {
+        const tail = s.activeTrace[s.activeTrace.length - 1];
+        if (tail.x === p.gridNode.x && tail.y === p.gridNode.y) {
+          // Allow landing on trace[0..length-3] to close a loop; nothing else overlaps
+        }
+      }
+
+      // Enforce starting trace only from a valid territory boundary
       const leavingIntoField = MPP.Collision.isEdgeInOpenField(
         grid,
         p.gridNode.x,
@@ -417,7 +533,16 @@
         s.dampersActive
       );
       if (s.activeTrace.length === 0 && leavingIntoField) {
+        if (!MPP.Collision.isSafeBoundaryNode(grid, p.gridNode.x, p.gridNode.y, s.dampersActive)) {
+          this.triggerInvalidTrace("MUST START FROM BOUNDARY", p.gridNode, { x: nx, y: ny });
+          return false;
+        }
         s.activeTrace.push({ x: p.gridNode.x, y: p.gridNode.y });
+        s.network.anchorNode = { x: p.gridNode.x, y: p.gridNode.y };
+        s.network.traceState = "ACTIVE";
+      } else if (s.activeTrace.length === 0) {
+        // Repositioning two-node planimeter along valid boundary
+        s.network.anchorNode = { x: p.gridNode.x, y: p.gridNode.y };
       }
 
       p.fromNode = { x: p.gridNode.x, y: p.gridNode.y };
@@ -440,7 +565,7 @@
         return;
       }
 
-      // 1. Check for self-loop closure onto an earlier trace node
+      // 1. Check for self-loop closure onto starting point or earlier trace node
       let selfLoopIdx = -1;
       for (let i = 0; i <= s.activeTrace.length - 3; i++) {
         if (s.activeTrace[i].x === node.x && s.activeTrace[i].y === node.y) {
@@ -456,8 +581,15 @@
           this.applyCapture(result.capturedCells, node);
           s.activeTrace = [];
           s.autoPath = [];
+          s.network.traceState = "INACTIVE";
+          s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(grid, node, s.dampersActive);
           return;
         }
+        this.triggerInvalidTrace("ZERO-AREA TRACE", node, null, s.activeTrace.concat([{ x: node.x, y: node.y }]));
+        s.activeTrace = [];
+        s.autoPath = [];
+        s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(grid, node, s.dampersActive);
+        return;
       }
 
       // 2. Check for boundary-to-boundary closure
@@ -469,15 +601,20 @@
             this.applyCapture(result.capturedCells, node);
             s.activeTrace = [];
             s.autoPath = [];
+            s.network.traceState = "INACTIVE";
+            s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(grid, node, s.dampersActive);
             return;
           }
+          this.triggerInvalidTrace("UNCLOSED / ZERO-AREA TRACE", node, null, fullTrace);
         }
         // Returned to boundary without enclosing any new area
         s.activeTrace = [];
+        s.autoPath = [];
+        s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(grid, node, s.dampersActive);
         return;
       }
 
-      // 3. Still inside open playable space: prevent crossing existing trace body
+      // 3. Still inside open playable space: append connected planimeter intersection
       const alreadyInTrace = s.activeTrace.some((n) => n.x === node.x && n.y === node.y);
       if (!alreadyInTrace) {
         s.activeTrace.push({ x: node.x, y: node.y });
@@ -692,6 +829,7 @@
     shatterTrace() {
       const s = this.state;
       const origin = s.activeTrace[0] || s.player.gridNode;
+      const brokenTrace = s.activeTrace.concat([{ x: s.player.gridNode.x, y: s.player.gridNode.y }]);
 
       for (const n of s.activeTrace) {
         this.spawnNodeSpark(n.x, n.y, "#fb7185", 7);
@@ -704,6 +842,13 @@
       s.shakeTime = 0.28;
       s.shakeIntensity = 7;
 
+      s.network.traceState = "INVALID";
+      s.network.invalidTimer = 0.65;
+      s.network.invalidMessage = "TRACE INTERRUPTED";
+      s.network.invalidGhostTrace = brokenTrace;
+      s.network.invalidSegment = null;
+      s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(s.level.grid, origin, s.dampersActive);
+
       s.player.moving = false;
       s.player.moveProgress = 0;
       s.player.gridNode = { x: origin.x, y: origin.y };
@@ -712,7 +857,7 @@
       s.player.invulnTimer = 1.4;
 
       this.audio.playTraceBreak();
-      s.lastCaptureSummary = "TRACE SHATTERED! Keep clear of Sweepers & Shock Rings while tracing.";
+      s.lastCaptureSummary = "INVALID / INTERRUPTED TRACE! Return cleanly to boundary.";
 
       s.floatingTexts.push({
         x: origin.x,
