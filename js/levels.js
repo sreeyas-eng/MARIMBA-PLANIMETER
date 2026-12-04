@@ -69,8 +69,8 @@
   const LEVEL_DEFINITIONS = [
     {
       id: 1,
-      name: "Marimba Prelude",
-      subtitle: "Carve clean loops and match exact pitch areas",
+      name: "Prelude: Planimeter",
+      subtitle: "Introduction to Planimeter · Basic Boundary Tracing",
       cols: 16,
       rows: 10,
       bpm: 92,
@@ -78,13 +78,13 @@
       exactTargets: [4, 6, 8, 12],
       damperIntervalBeats: 0,
       pulseIntervalBeats: 0,
+      showTutorialHints: true,
+      tideConfig: null,
       spawnNode: { x: 8, y: 0 },
-      sweepers: [
-        { x: 8.5, y: 5.5, vx: 2.6, vy: 1.9, radius: 0.34, color: "#fb7185" }
-      ],
+      sweepers: [],
       pulseEmitters: [],
       buildGrid() {
-        // Stepped amphitheater wings on top and bottom corners
+        // Beginner percussion amphitheater with clean stepped corners
         const voidCells = [
           [0, 0], [1, 0], [0, 1],
           [14, 0], [15, 0], [15, 1],
@@ -96,41 +96,45 @@
     },
     {
       id: 2,
-      name: "Vibraphone Arch",
-      subtitle: "Navigate acoustic pillars and rhythmic damper bars",
+      name: "Reversing Tide Currents",
+      subtitle: "Alternating Flood & Ebb Currents · Complex Amphitheater",
       cols: 18,
       rows: 11,
-      bpm: 106,
+      bpm: 104,
       targetCells: 18,
       exactTargets: [6, 8, 9, 12],
-      damperIntervalBeats: 4,
+      damperIntervalBeats: 0,
       pulseIntervalBeats: 0,
+      showTutorialHints: false,
+      tideConfig: {
+        enabled: true,
+        floodDuration: 6.0,
+        ebbDuration: 6.0,
+        floodDir: { dx: 1, dy: 0, label: "FLOOD → EAST" },
+        ebbDir: { dx: -1, dy: 0, label: "EBB ← WEST" },
+        driftInterval: 1.8,
+        speedBoostWithCurrent: 1.35,
+        speedAgainstCurrent: 0.72,
+        warningSeconds: 1.5
+      },
       spawnNode: { x: 9, y: 0 },
-      sweepers: [
-        { x: 5.5, y: 5.5, vx: 2.9, vy: -2.2, radius: 0.33, color: "#fb7185" },
-        { x: 12.5, y: 6.5, vx: -2.7, vy: 2.4, radius: 0.33, color: "#f472b6" }
-      ],
+      sweepers: [],
       pulseEmitters: [],
       buildGrid() {
         const voidCells = [
-          // Amphitheater curved rim corners
+          // Curved amphitheater corners and stepped inner alcoves
           [0, 0], [1, 0], [2, 0], [0, 1], [1, 1], [0, 2],
           [15, 0], [16, 0], [17, 0], [16, 1], [17, 1], [17, 2],
           [0, 9], [0, 10], [1, 10],
           [17, 9], [16, 10], [17, 10]
         ];
-        // Two symmetric acoustic stone columns
+        // Acoustic stone columns creating asymmetric & irregular territory channels
         const voidRects = [
           { x: 4, y: 4, w: 2, h: 2 },
-          { x: 12, y: 4, w: 2, h: 2 }
+          { x: 12, y: 4, w: 2, h: 2 },
+          { x: 8, y: 7, w: 2, h: 1 }
         ];
-        // Harmonic damper tiles that toggle open/closed every 4 beats
-        const damperCells = [
-          [8, 3], [9, 3],
-          [8, 7], [9, 7],
-          [3, 5], [14, 5]
-        ];
-        return createGrid(this.cols, this.rows, voidRects, voidCells, damperCells);
+        return createGrid(this.cols, this.rows, voidRects, voidCells, []);
       }
     },
     {
@@ -144,6 +148,18 @@
       exactTargets: [6, 8, 12, 16],
       damperIntervalBeats: 4,
       pulseIntervalBeats: 8,
+      showTutorialHints: false,
+      tideConfig: {
+        enabled: true,
+        floodDuration: 5.0,
+        ebbDuration: 5.0,
+        floodDir: { dx: 1, dy: 0, label: "FLOOD → EAST" },
+        ebbDir: { dx: -1, dy: 0, label: "EBB ← WEST" },
+        driftInterval: 2.0,
+        speedBoostWithCurrent: 1.3,
+        speedAgainstCurrent: 0.75,
+        warningSeconds: 1.5
+      },
       spawnNode: { x: 10, y: 0 },
       sweepers: [
         { x: 5.5, y: 3.5, vx: 3.2, vy: 2.5, radius: 0.32, color: "#fb7185" },
@@ -197,6 +213,8 @@
       exactTargets: def.exactTargets.slice(),
       damperIntervalBeats: def.damperIntervalBeats,
       pulseIntervalBeats: def.pulseIntervalBeats,
+      showTutorialHints: Boolean(def.showTutorialHints),
+      tideConfig: def.tideConfig ? { ...def.tideConfig } : null,
       spawnNode: { x: def.spawnNode.x, y: def.spawnNode.y },
       sweepersConfig: def.sweepers.map((s) => ({ ...s })),
       pulseEmittersConfig: def.pulseEmitters.map((p) => ({ ...p })),

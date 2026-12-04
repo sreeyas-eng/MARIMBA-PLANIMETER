@@ -44,6 +44,7 @@
           moveProgress: 0,
           moving: false,
           moveSpeed: 9.5,
+          activeStepSpeed: 9.5,
           tiltAngle: -Math.PI * 0.25,
           targetTiltAngle: -Math.PI * 0.25,
           strikePulse: 0,
@@ -51,6 +52,26 @@
         },
         sweepers: [],
         pulseRings: [],
+        tide: {
+          enabled: false,
+          phase: "NONE",
+          dx: 0,
+          dy: 0,
+          label: "",
+          timer: 0,
+          duration: 6,
+          remaining: 6,
+          progress: 0,
+          warning: false,
+          reversalFlash: 0,
+          driftTimer: 0,
+          driftInterval: 1.8
+        },
+        sessionProgress: {
+          completedLevels: [],
+          highestUnlockedIndex: 0
+        },
+        levelCompleteGuardTimer: 0,
         dampersActive: false,
         damperWarning: false,
         beatTimer: 0,
@@ -66,7 +87,62 @@
         muted: false
       };
 
+      this.loadSessionProgress();
       this.loadLevel(0, false);
+    }
+
+    loadSessionProgress() {
+      const sp = this.state.sessionProgress;
+      try {
+        const raw = global.sessionStorage && global.sessionStorage.getItem("mpp_session_progress");
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed.completedLevels)) {
+            sp.completedLevels = parsed.completedLevels.filter((n) => Number.isInteger(n));
+          }
+          if (Number.isInteger(parsed.highestUnlockedIndex)) {
+            sp.highestUnlockedIndex = Math.max(
+              0,
+              Math.min(MPP.Levels.LEVEL_DEFINITIONS.length - 1, parsed.highestUnlockedIndex)
+            );
+          }
+        }
+      } catch (_err) {
+        // Ignore storage restrictions
+      }
+    }
+
+    saveSessionProgress() {
+      try {
+        if (global.sessionStorage) {
+          global.sessionStorage.setItem(
+            "mpp_session_progress",
+            JSON.stringify(this.state.sessionProgress)
+          );
+        }
+      } catch (_err) {
+        // Ignore storage restrictions
+      }
+    }
+
+    isLevelUnlocked(index) {
+      return index >= 0 && index <= this.state.sessionProgress.highestUnlockedIndex;
+    }
+
+    isLevelCompleted(levelId) {
+      return this.state.sessionProgress.completedLevels.includes(levelId);
+    }
+
+    markLevelCompleted(levelIndex, levelId) {
+      const sp = this.state.sessionProgress;
+      if (!sp.completedLevels.includes(levelId)) {
+        sp.completedLevels.push(levelId);
+      }
+      const maxIdx = MPP.Levels.LEVEL_DEFINITIONS.length - 1;
+      if (levelIndex + 1 > sp.highestUnlockedIndex && levelIndex + 1 <= maxIdx) {
+        sp.highestUnlockedIndex = levelIndex + 1;
+      }
+      this.saveSessionProgress();
     }
 
     loadLevel(levelIndex, keepScore) {
@@ -125,6 +201,7 @@
         moveProgress: 0,
         moving: false,
         moveSpeed: 9.5,
+        activeStepSpeed: 9.5,
         tiltAngle: -Math.PI * 0.25,
         targetTiltAngle: -Math.PI * 0.25,
         strikePulse: 0,
@@ -132,6 +209,42 @@
       };
 
       s.sweepers = level.sweepersConfig.map((cfg) => ({ ...cfg }));
+
+      // Initialize tide state from level configuration
+      const tCfg = level.tideConfig;
+      if (tCfg && tCfg.enabled) {
+        s.tide = {
+          enabled: true,
+          phase: "FLOOD",
+          dx: tCfg.floodDir.dx,
+          dy: tCfg.floodDir.dy,
+          label: tCfg.floodDir.label,
+          timer: 0,
+          duration: tCfg.floodDuration,
+          remaining: tCfg.floodDuration,
+          progress: 0,
+          warning: false,
+          reversalFlash: 0,
+          driftTimer: 0,
+          driftInterval: tCfg.driftInterval || 1.8
+        };
+      } else {
+        s.tide = {
+          enabled: false,
+          phase: "NONE",
+          dx: 0,
+          dy: 0,
+          label: "",
+          timer: 0,
+          duration: 6,
+          remaining: 6,
+          progress: 0,
+          warning: false,
+          reversalFlash: 0,
+          driftTimer: 0,
+          driftInterval: 1.8
+        };
+      }
 
       this.renderer.resize(level.cols, level.rows);
       this.announceStatus(`Stage ${level.id}: ${level.name}`);
@@ -146,12 +259,19 @@
 
     setPhase(nextPhase) {
       this.state.phase = nextPhase;
+      if (nextPhase === "LEVEL_COMPLETE") {
+        this.state.levelCompleteGuardTimer = 0.45;
+      }
       this.announceStatus(`Game state: ${nextPhase}`);
     }
 
     update(dt) {
       const s = this.state;
       s.elapsed += dt;
+
+      if (s.levelCompleteGuardTimer > 0) {
+        s.levelCompleteGuardTimer = Math.max(0, s.levelCompleteGuardTimer - dt);
+      }
 
       this.handleInputActions();
       this.updateHoverPreview();
@@ -161,6 +281,9 @@
       }
       if (s.exactFlashTimer > 0) {
         s.exactFlashTimer = Math.max(0, s.exactFlashTimer - dt);
+      }
+      if (s.tide.reversalFlash > 0) {
+        s.tide.reversalFlash = Math.max(0, s.tide.reversalFlash - dt);
       }
 
       this.updateNetworkState(dt);
@@ -179,6 +302,7 @@
       }
 
       this.updateMetronome(dt);
+      this.updateTideSystem(dt);
       this.updatePlayerMovement(dt);
       this.updateSweepers(dt);
       this.updatePulseRings(dt);
@@ -262,11 +386,48 @@
         if (s.phase === "PLAYING") this.setPhase("PAUSED");
         else if (s.phase === "PAUSED") this.setPhase("PLAYING");
       } else if (actionId === "confirm") {
-        this.handleConfirmAction();
+        this.handleConfirmAction(true);
+      } else if (actionId === "nextLevel") {
+        this.goToNextLevel();
+      } else if (actionId === "replayLevel") {
+        this.loadLevel(s.levelIndex, false);
+        this.setPhase("PLAYING");
+      } else if (actionId.startsWith("selectLevel:")) {
+        const idx = Number(actionId.split(":")[1]);
+        this.selectLevel(idx);
       }
     }
 
-    handleConfirmAction() {
+    selectLevel(idx) {
+      if (!Number.isInteger(idx) || idx < 0 || idx >= MPP.Levels.LEVEL_DEFINITIONS.length) {
+        return false;
+      }
+      if (!this.isLevelUnlocked(idx)) {
+        this.announceStatus(`Stage ${idx + 1} is locked. Complete previous stage first.`);
+        return false;
+      }
+      this.loadLevel(idx, false);
+      this.setPhase("PLAYING");
+      return true;
+    }
+
+    goToNextLevel() {
+      const s = this.state;
+      const nextIdx = s.levelIndex + 1;
+      if (nextIdx >= MPP.Levels.LEVEL_DEFINITIONS.length) {
+        this.setPhase("VICTORY");
+        return false;
+      }
+      if (!this.isLevelUnlocked(nextIdx)) {
+        this.announceStatus(`Complete Stage ${s.level.id} before advancing.`);
+        return false;
+      }
+      this.loadLevel(nextIdx, true);
+      this.setPhase("PLAYING");
+      return true;
+    }
+
+    handleConfirmAction(fromButtonClick) {
       const s = this.state;
       this.audio.ensureContext();
 
@@ -275,13 +436,11 @@
       } else if (s.phase === "PAUSED") {
         this.setPhase("PLAYING");
       } else if (s.phase === "LEVEL_COMPLETE") {
-        const nextIdx = s.levelIndex + 1;
-        if (nextIdx < MPP.Levels.LEVEL_DEFINITIONS.length) {
-          this.loadLevel(nextIdx, true);
-          this.setPhase("PLAYING");
-        } else {
-          this.setPhase("VICTORY");
+        // Prevent accidental key double-tap skipping past the completion screen
+        if (!fromButtonClick && s.levelCompleteGuardTimer > 0) {
+          return;
         }
+        this.goToNextLevel();
       } else if (s.phase === "GAME_OVER") {
         this.loadLevel(s.levelIndex, false);
         this.setPhase("PLAYING");
@@ -468,7 +627,8 @@
       }
 
       if (p.moving) {
-        p.moveProgress += dt * p.moveSpeed;
+        const stepSpeed = p.activeStepSpeed || p.moveSpeed;
+        p.moveProgress += dt * stepSpeed;
         if (p.moveProgress >= 1) {
           p.moving = false;
           p.moveProgress = 0;
@@ -552,6 +712,127 @@
       p.moveProgress = 0;
       p.moving = true;
       p.targetTiltAngle = Math.atan2(-dy, -dx) + 0.35;
+
+      // Apply fair, predictable tidal speed modulation when tide currents are active
+      const tCfg = s.level.tideConfig;
+      if (s.tide.enabled && tCfg) {
+        if (dx === s.tide.dx && dy === s.tide.dy) {
+          p.activeStepSpeed = p.moveSpeed * (tCfg.speedBoostWithCurrent || 1.35);
+        } else if (dx === -s.tide.dx && dy === -s.tide.dy) {
+          p.activeStepSpeed = p.moveSpeed * (tCfg.speedAgainstCurrent || 0.72);
+        } else {
+          p.activeStepSpeed = p.moveSpeed;
+        }
+      } else {
+        p.activeStepSpeed = p.moveSpeed;
+      }
+
+      // Manual movement resets passive boundary drift timer
+      s.tide.driftTimer = 0;
+      return true;
+    }
+
+    /**
+     * Update alternating Flood/Ebb tide timers and safe boundary drift.
+     * Guarantees tide reversals never corrupt or move active traces.
+     */
+    updateTideSystem(dt) {
+      const s = this.state;
+      const tide = s.tide;
+      const tCfg = s.level.tideConfig;
+      if (!tide.enabled || !tCfg) {
+        return;
+      }
+
+      tide.timer += dt;
+      tide.remaining = Math.max(0, tide.duration - tide.timer);
+      tide.progress = Math.min(1, tide.timer / Math.max(0.1, tide.duration));
+      tide.warning = tide.remaining <= (tCfg.warningSeconds || 1.5);
+
+      if (tide.timer >= tide.duration) {
+        // Reverse current direction (Flood <-> Ebb) without altering activeTrace
+        tide.timer -= tide.duration;
+        if (tide.phase === "FLOOD") {
+          tide.phase = "EBB";
+          tide.dx = tCfg.ebbDir.dx;
+          tide.dy = tCfg.ebbDir.dy;
+          tide.label = tCfg.ebbDir.label;
+          tide.duration = tCfg.ebbDuration;
+        } else {
+          tide.phase = "FLOOD";
+          tide.dx = tCfg.floodDir.dx;
+          tide.dy = tCfg.floodDir.dy;
+          tide.label = tCfg.floodDir.label;
+          tide.duration = tCfg.floodDuration;
+        }
+        tide.remaining = Math.max(0, tide.duration - tide.timer);
+        tide.progress = Math.min(1, tide.timer / Math.max(0.1, tide.duration));
+        tide.warning = false;
+        tide.reversalFlash = 0.85;
+        tide.driftTimer = 0;
+
+        s.floatingTexts.push({
+          x: s.level.cols * 0.5,
+          y: 1.3,
+          text: `TIDE REVERSED: ${tide.label}`,
+          color: tide.phase === "FLOOD" ? "#38bdf8" : "#c084fc",
+          fontSize: 15,
+          life: 1.3,
+          maxLife: 1.3
+        });
+        this.audio.playStep(tide.phase === "FLOOD" ? 8 : 2, false);
+      }
+
+      // Consistent, fair tidal drift ONLY while idle on a safe boundary (never during active traces!)
+      const isSafeIdleOnBoundary =
+        s.activeTrace.length === 0 &&
+        s.network.traceState === "INACTIVE" &&
+        !s.player.moving &&
+        s.autoPath.length === 0 &&
+        !this.input.getActiveDirection();
+
+      if (isSafeIdleOnBoundary) {
+        tide.driftTimer += dt;
+        if (tide.driftTimer >= tide.driftInterval) {
+          tide.driftTimer -= tide.driftInterval;
+          this.tryBoundaryTideDrift();
+        }
+      } else {
+        tide.driftTimer = 0;
+      }
+    }
+
+    /**
+     * Nudge the mallet 1 valid step along a safe boundary edge in the tide direction.
+     * Never steps into open playable field or corrupts traces.
+     */
+    tryBoundaryTideDrift() {
+      const s = this.state;
+      if (s.activeTrace.length > 0 || s.player.moving) {
+        return false;
+      }
+      const p = s.player;
+      const grid = s.level.grid;
+      const nx = p.gridNode.x + s.tide.dx;
+      const ny = p.gridNode.y + s.tide.dy;
+
+      if (!MPP.Collision.isEdgeTraversable(grid, p.gridNode.x, p.gridNode.y, nx, ny, s.dampersActive)) {
+        return false;
+      }
+      if (MPP.Collision.isEdgeInOpenField(grid, p.gridNode.x, p.gridNode.y, nx, ny, s.dampersActive)) {
+        return false;
+      }
+      if (!MPP.Collision.isSafeBoundaryNode(grid, nx, ny, s.dampersActive)) {
+        return false;
+      }
+
+      s.network.anchorNode = { x: p.gridNode.x, y: p.gridNode.y };
+      p.fromNode = { x: p.gridNode.x, y: p.gridNode.y };
+      p.targetNode = { x: nx, y: ny };
+      p.moveProgress = 0;
+      p.moving = true;
+      p.activeStepSpeed = p.moveSpeed * 0.85;
+      p.targetTiltAngle = Math.atan2(-s.tide.dy, -s.tide.dx) + 0.35;
       return true;
     }
 
@@ -732,6 +1013,7 @@
 
       // Exact level target completion check (never award victory for incorrect area)
       if (s.capturedCount === s.level.targetCells) {
+        this.markLevelCompleted(s.levelIndex, s.level.id);
         this.audio.playLevelClear();
         const isFinal = s.levelIndex + 1 >= MPP.Levels.LEVEL_DEFINITIONS.length;
         this.setPhase(isFinal ? "VICTORY" : "LEVEL_COMPLETE");
