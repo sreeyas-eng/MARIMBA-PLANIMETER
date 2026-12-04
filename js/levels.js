@@ -74,8 +74,8 @@
       cols: 16,
       rows: 10,
       bpm: 92,
-      targetRatio: 0.45,
-      exactTargets: [6, 8, 9, 12],
+      targetCells: 12,
+      exactTargets: [4, 6, 8, 12],
       damperIntervalBeats: 0,
       pulseIntervalBeats: 0,
       spawnNode: { x: 8, y: 0 },
@@ -101,8 +101,8 @@
       cols: 18,
       rows: 11,
       bpm: 106,
-      targetRatio: 0.48,
-      exactTargets: [6, 10, 8, 12],
+      targetCells: 18,
+      exactTargets: [6, 8, 9, 12],
       damperIntervalBeats: 4,
       pulseIntervalBeats: 0,
       spawnNode: { x: 9, y: 0 },
@@ -140,8 +140,8 @@
       cols: 20,
       rows: 12,
       bpm: 118,
-      targetRatio: 0.50,
-      exactTargets: [8, 12, 9, 15],
+      targetCells: 24,
+      exactTargets: [6, 8, 12, 16],
       damperIntervalBeats: 4,
       pulseIntervalBeats: 8,
       spawnNode: { x: 10, y: 0 },
@@ -179,7 +179,10 @@
     const def = LEVEL_DEFINITIONS[levelIndex % LEVEL_DEFINITIONS.length];
     const grid = def.buildGrid();
     const totalPlayable = countPlayableCells(grid);
-    const targetCells = Math.max(12, Math.round(totalPlayable * def.targetRatio));
+    const targetCells = Math.min(
+      totalPlayable,
+      Math.max(1, Math.round(def.targetCells || totalPlayable * (def.targetRatio || 0.45)))
+    );
 
     return {
       index: levelIndex,

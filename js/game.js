@@ -21,6 +21,7 @@
         integrity: 3,
         maxIntegrity: 3,
         capturedCount: 0,
+        remainingCells: 12,
         activeTrace: [],
         network: {
           anchorNode: { x: 0, y: 0 },
@@ -83,6 +84,7 @@
       s.currentExactTarget = level.exactTargets[0];
       s.integrity = s.maxIntegrity;
       s.capturedCount = 0;
+      s.remainingCells = level.targetCells;
       s.activeTrace = [];
       s.autoPath = [];
       s.previewPath = [];
@@ -565,56 +567,80 @@
         return;
       }
 
-      // 1. Check for self-loop closure onto starting point or earlier trace node
-      let selfLoopIdx = -1;
-      for (let i = 0; i <= s.activeTrace.length - 3; i++) {
-        if (s.activeTrace[i].x === node.x && s.activeTrace[i].y === node.y) {
-          selfLoopIdx = i;
-          break;
-        }
-      }
+      const isSelfLoopTarget = s.activeTrace
+        .slice(0, Math.max(0, s.activeTrace.length - 2))
+        .some((n) => n.x === node.x && n.y === node.y);
+      const isBoundaryTarget = MPP.Collision.isSafeBoundaryNode(
+        grid,
+        node.x,
+        node.y,
+        s.dampersActive
+      );
 
-      if (selfLoopIdx !== -1) {
-        const cycle = s.activeTrace.slice(selfLoopIdx);
-        const result = MPP.Collision.solveSelfLoopCapture(grid, cycle, s.dampersActive);
-        if (result.capturedCells.length > 0) {
-          this.applyCapture(result.capturedCells, node);
+      if (isSelfLoopTarget || isBoundaryTarget) {
+        const origin = s.activeTrace[0] || { x: node.x, y: node.y };
+        const evaluation = MPP.Collision.evaluateClosedBoundary(
+          grid,
+          s.activeTrace,
+          node,
+          s.dampersActive
+        );
+
+        if (!evaluation.valid) {
+          this.triggerInvalidTrace(evaluation.reason, node, null, evaluation.polygon);
           s.activeTrace = [];
           s.autoPath = [];
-          s.network.traceState = "INACTIVE";
-          s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(grid, node, s.dampersActive);
+          if (!isBoundaryTarget) {
+            s.player.gridNode = { x: origin.x, y: origin.y };
+            s.player.targetNode = { x: origin.x, y: origin.y };
+            s.player.renderPos = { x: origin.x, y: origin.y };
+          }
+          const safeNode = isBoundaryTarget ? node : origin;
+          s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(
+            grid,
+            safeNode,
+            s.dampersActive
+          );
           return;
         }
-        this.triggerInvalidTrace("ZERO-AREA TRACE", node, null, s.activeTrace.concat([{ x: node.x, y: node.y }]));
-        s.activeTrace = [];
-        s.autoPath = [];
-        s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(grid, node, s.dampersActive);
-        return;
-      }
 
-      // 2. Check for boundary-to-boundary closure
-      if (MPP.Collision.isSafeBoundaryNode(grid, node.x, node.y, s.dampersActive)) {
-        if (s.activeTrace.length >= 2) {
-          const fullTrace = s.activeTrace.concat([{ x: node.x, y: node.y }]);
-          const result = MPP.Collision.solveBoundaryCapture(grid, fullTrace, s.dampersActive);
-          if (result.capturedCells.length > 0) {
-            this.applyCapture(result.capturedCells, node);
-            s.activeTrace = [];
-            s.autoPath = [];
-            s.network.traceState = "INACTIVE";
-            s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(grid, node, s.dampersActive);
-            return;
+        const remaining = s.level.targetCells - s.capturedCount;
+        if (evaluation.area > remaining) {
+          this.triggerInvalidTrace(
+            `OVERSHOOT: +${evaluation.area} EXCEEDS ${remaining} LEFT`,
+            node,
+            null,
+            evaluation.polygon
+          );
+          s.activeTrace = [];
+          s.autoPath = [];
+          if (!isBoundaryTarget) {
+            s.player.gridNode = { x: origin.x, y: origin.y };
+            s.player.targetNode = { x: origin.x, y: origin.y };
+            s.player.renderPos = { x: origin.x, y: origin.y };
           }
-          this.triggerInvalidTrace("UNCLOSED / ZERO-AREA TRACE", node, null, fullTrace);
+          const safeNode = isBoundaryTarget ? node : origin;
+          s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(
+            grid,
+            safeNode,
+            s.dampersActive
+          );
+          return;
         }
-        // Returned to boundary without enclosing any new area
+
+        this.applyCapture(evaluation.cells, node);
         s.activeTrace = [];
         s.autoPath = [];
-        s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(grid, node, s.dampersActive);
+        s.network.traceState = "INACTIVE";
+        s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(
+          grid,
+          node,
+          s.dampersActive
+        );
         return;
       }
 
-      // 3. Still inside open playable space: append connected planimeter intersection
+      // Still inside open playable space: append connected planimeter intersection
       const alreadyInTrace = s.activeTrace.some((n) => n.x === node.x && n.y === node.y);
       if (!alreadyInTrace) {
         s.activeTrace.push({ x: node.x, y: node.y });
@@ -626,39 +652,63 @@
       const grid = s.level.grid;
       const CT = MPP.Levels.CELL_TYPE;
 
-      for (const cell of capturedCells) {
+      const uniqueCells = MPP.Collision.sanitizeCapturedCells(
+        grid,
+        capturedCells,
+        s.dampersActive
+      );
+      if (uniqueCells.length === 0) {
+        return;
+      }
+
+      const area = uniqueCells.length;
+      const remainingBefore = s.level.targetCells - s.capturedCount;
+      if (area > remainingBefore) {
+        this.triggerInvalidTrace(
+          `OVERSHOOT: +${area} EXCEEDS ${remainingBefore} LEFT`,
+          focalNode,
+          null
+        );
+        return;
+      }
+
+      for (const cell of uniqueCells) {
         grid[cell.y][cell.x] = CT.CAPTURED;
       }
 
-      const area = capturedCells.length;
       s.capturedCount += area;
+      s.remainingCells = Math.max(0, s.level.targetCells - s.capturedCount);
 
-      const isExact = area === s.currentExactTarget;
+      const isExactContract = area === s.currentExactTarget;
+      const completedTarget = s.capturedCount === s.level.targetCells;
       let points = area * 25;
 
-      if (isExact) {
+      if (isExactContract || completedTarget) {
         s.combo += 1;
         s.exactMatches += 1;
         points += 300 * s.combo;
         s.exactFlashTimer = 0.85;
         s.exactTargetIdx = (s.exactTargetIdx + 1) % s.level.exactTargets.length;
         s.currentExactTarget = s.level.exactTargets[s.exactTargetIdx];
-        s.lastCaptureSummary = `EXACT MATCH! Captured ${area} cells (+${points} pts · Combo x${s.combo})`;
       } else {
         s.combo = 1;
-        s.lastCaptureSummary = `Captured ${area} cells (Contract wanted ${s.currentExactTarget}) +${points} pts`;
       }
 
+      s.lastCaptureSummary =
+        s.remainingCells === 0
+          ? `TARGET REACHED! ${s.capturedCount} / ${s.level.targetCells} cells (+${points} pts)`
+          : `Captured +${area} cells (${s.capturedCount}/${s.level.targetCells} · ${s.remainingCells} remaining)`;
+
       s.score += points;
-      this.audio.playCapture(isExact);
+      this.audio.playCapture(isExactContract || completedTarget);
 
       // Visual feedback at centroid of captured region
       let sumX = 0;
       let sumY = 0;
-      for (const c of capturedCells) {
+      for (const c of uniqueCells) {
         sumX += c.x + 0.5;
         sumY += c.y + 0.5;
-        this.spawnNodeSpark(c.x + 0.5, c.y + 0.5, isExact ? "#fde68a" : "#f5b041", 3);
+        this.spawnNodeSpark(c.x + 0.5, c.y + 0.5, isExactContract ? "#fde68a" : "#f5b041", 3);
       }
       const cx = sumX / area;
       const cy = sumY / area;
@@ -666,9 +716,13 @@
       s.floatingTexts.push({
         x: cx,
         y: cy,
-        text: isExact ? `EXACT ${area}! +${points}` : `+${area} CELLS`,
-        color: isExact ? "#67e8f9" : "#fde68a",
-        fontSize: isExact ? 17 : 14,
+        text: completedTarget
+          ? `EXACT TARGET! +${points}`
+          : isExactContract
+          ? `EXACT ${area}! +${points}`
+          : `+${area} CELLS`,
+        color: completedTarget || isExactContract ? "#67e8f9" : "#fde68a",
+        fontSize: completedTarget || isExactContract ? 17 : 14,
         life: 1.35,
         maxLife: 1.35
       });
@@ -676,8 +730,8 @@
       // Eject any sweeper trapped inside newly captured cells
       this.relocateTrappedSweepers();
 
-      // Check stage completion
-      if (s.capturedCount >= s.level.targetCells) {
+      // Exact level target completion check (never award victory for incorrect area)
+      if (s.capturedCount === s.level.targetCells) {
         this.audio.playLevelClear();
         const isFinal = s.levelIndex + 1 >= MPP.Levels.LEVEL_DEFINITIONS.length;
         this.setPhase(isFinal ? "VICTORY" : "LEVEL_COMPLETE");

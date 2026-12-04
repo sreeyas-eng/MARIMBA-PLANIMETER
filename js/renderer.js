@@ -888,32 +888,38 @@
       const pad = compact ? 10 : 20;
       const midY = h * 0.5;
 
-      // 1. Stage & Title Pill (left)
+      // 1. Level Progress & Stage Pill (left)
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
+      const pct = Math.min(1, state.capturedCount / Math.max(1, state.level.targetCells));
+      const remaining = Math.max(0, state.level.targetCells - state.capturedCount);
+
       ctx.fillStyle = "#22d3ee";
       ctx.font = `700 ${compact ? 10 : 11}px Inter, Segoe UI, sans-serif`;
-      ctx.fillText(`STAGE ${state.level.id} / ${MPP.Levels.LEVEL_DEFINITIONS.length}`, pad, midY - 14);
+      ctx.fillText(
+        `STAGE ${state.level.id}/${MPP.Levels.LEVEL_DEFINITIONS.length} · ${Math.round(pct * 100)}%`,
+        pad,
+        midY - 14
+      );
 
       ctx.fillStyle = "#f8fafc";
-      ctx.font = `700 ${compact ? 14 : 16}px Inter, Segoe UI, sans-serif`;
+      ctx.font = `700 ${compact ? 13 : 16}px Inter, Segoe UI, sans-serif`;
       ctx.fillText(state.level.name.toUpperCase(), pad, midY + 7);
 
-      // 2. Territory Progress & Exact Area Target (center)
-      const centerX = compact ? width * 0.41 : width * 0.43;
-      const barW = compact ? Math.min(96, width * 0.18) : Math.min(210, width * 0.21);
+      // 2. Territory Telemetry: Captured, Target, Remaining & Progress Bar (center)
+      const centerX = compact ? width * 0.41 : width * 0.42;
+      const barW = compact ? Math.min(108, width * 0.2) : Math.min(240, width * 0.24);
       const barH = 10;
       const barX = centerX - barW * 0.5;
-      const barY = midY + 4;
-      const pct = Math.min(1, state.capturedCount / Math.max(1, state.level.targetCells));
+      const barY = midY + 7;
 
       ctx.textAlign = "center";
       ctx.fillStyle = "#cbd5e1";
-      ctx.font = `600 ${compact ? 10 : 12}px Inter, Segoe UI, sans-serif`;
+      ctx.font = `600 ${compact ? 10 : 11.5}px Inter, Segoe UI, sans-serif`;
       ctx.fillText(
         compact
-          ? `${state.capturedCount}/${state.level.targetCells} (${Math.round(pct * 100)}%)`
-          : `AREA ${state.capturedCount} / ${state.level.targetCells} CELLS (${Math.round(pct * 100)}%)`,
+          ? `CAP ${state.capturedCount} / TGT ${state.level.targetCells} · REM ${remaining}`
+          : `CAPTURED: ${state.capturedCount}  ·  TARGET: ${state.level.targetCells}  ·  REMAINING: ${remaining}`,
         centerX,
         midY - 12
       );
@@ -923,35 +929,39 @@
       ctx.fill();
 
       if (pct > 0) {
-        ctx.fillStyle = pct >= 1 ? "#34d399" : "#f5b041";
+        ctx.fillStyle = remaining === 0 ? "#34d399" : "#f5b041";
         this.roundRect(ctx, barX, barY, Math.max(8, barW * pct), barH, 5);
         ctx.fill();
       }
 
-      // Exact Area Contract badge
-      const badgeW = compact ? 84 : 134;
-      const exactX = centerX + barW * 0.5 + (compact ? 52 : 90);
+      // Tracing Status Badge
+      const traceState = state.network ? state.network.traceState : "INACTIVE";
+      const badgeW = compact ? 76 : 116;
+      const badgeX = centerX + barW * 0.5 + (compact ? 48 : 78);
       const badgeH = 42;
       const badgeY = midY - badgeH * 0.5;
-      const currentExact = state.currentExactTarget;
 
-      ctx.fillStyle =
-        state.exactFlashTimer > 0
-          ? "rgba(245, 176, 65, 0.28)"
-          : "rgba(34, 211, 238, 0.12)";
-      this.roundRect(ctx, exactX - badgeW * 0.5, badgeY, badgeW, badgeH, 8);
+      const statusPalette =
+        traceState === "INVALID"
+          ? { bg: "rgba(239, 68, 68, 0.22)", border: "#ef4444", text: "#fca5a5" }
+          : traceState === "ACTIVE"
+          ? { bg: "rgba(34, 211, 238, 0.16)", border: "#22d3ee", text: "#67e8f9" }
+          : { bg: "rgba(245, 176, 65, 0.14)", border: "rgba(245, 176, 65, 0.65)", text: "#fde68a" };
+
+      ctx.fillStyle = statusPalette.bg;
+      this.roundRect(ctx, badgeX - badgeW * 0.5, badgeY, badgeW, badgeH, 8);
       ctx.fill();
-      ctx.strokeStyle = state.exactFlashTimer > 0 ? "#f5b041" : "rgba(34, 211, 238, 0.5)";
+      ctx.strokeStyle = statusPalette.border;
       ctx.lineWidth = 1.4;
       ctx.stroke();
 
       ctx.fillStyle = "#94a3b8";
       ctx.font = `700 ${compact ? 8 : 9}px Inter, Segoe UI, sans-serif`;
-      ctx.fillText(compact ? "EXACT" : "EXACT CONTRACT", exactX, badgeY + 13);
+      ctx.fillText(compact ? "TRACE" : "TRACING STATUS", badgeX, badgeY + 13);
 
-      ctx.fillStyle = "#fde68a";
-      ctx.font = `800 ${compact ? 12 : 16}px Inter, Segoe UI, sans-serif`;
-      ctx.fillText(`${currentExact} CELLS`, exactX, badgeY + 29);
+      ctx.fillStyle = statusPalette.text;
+      ctx.font = `800 ${compact ? 11 : 14}px Inter, Segoe UI, sans-serif`;
+      ctx.fillText(traceState, badgeX, badgeY + 29);
 
       // 3. Score, Integrity, Beat & Action Buttons (right)
       const rightEdge = width - pad;
@@ -1100,8 +1110,8 @@
       if (state.phase === "TITLE") {
         bodyLines = [
           "Trace connected planimeter boundaries across the marimba deck.",
-          "Close loops to capture territory — hit the EXACT CONTRACT area for Pitch Combos!",
-          "Avoid letting Acoustic Sweepers or Shock Rings strike your unclosed trace."
+          `Reach the exact Target Territory (${state.level.targetCells} cells on Stage 1) to clear each stage!`,
+          "Avoid overshooting the remaining area or hitting Acoustic Sweepers."
         ];
         ctaLabel = "START PERFORMANCE (SPACE / CLICK)";
       } else if (state.phase === "PAUSED") {

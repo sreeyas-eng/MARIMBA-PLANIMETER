@@ -260,32 +260,73 @@
   }
 
   /**
-   * Exact polygon area via Shoelace formula (Planimeter Green's theorem integral).
+   * Exact polygon area via integer Shoelace formula (Green's theorem).
    */
   function computePolygonArea(nodes) {
-    if (!nodes || nodes.length < 3) {
+    if (!Array.isArray(nodes) || nodes.length < 3) {
       return 0;
     }
     let sum = 0;
     for (let i = 0; i < nodes.length; i++) {
       const a = nodes[i];
       const b = nodes[(i + 1) % nodes.length];
+      if (!a || !b || !Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(b.x) || !Number.isFinite(b.y)) {
+        return 0;
+      }
       sum += a.x * b.y - b.x * a.y;
     }
-    return Math.abs(sum) * 0.5;
+    return Math.abs(sum) / 2;
   }
 
   /**
-   * Ray-casting point-in-polygon check for cell center (px, py).
+   * Exact integer horizontal ray-cast for grid cell (cx, cy) inside an orthogonal
+   * polygon on integer vertices. Avoids floating-point division/rounding errors.
+   */
+  function isCellInsideOrthogonalPolygon(cx, cy, polygon) {
+    if (!Array.isArray(polygon) || polygon.length < 4) {
+      return false;
+    }
+    let crossings = 0;
+    for (let i = 0; i < polygon.length; i++) {
+      const a = polygon[i];
+      const b = polygon[(i + 1) % polygon.length];
+      // Only vertical edges (a.x === b.x) can cross horizontal scanline y = cy + 0.5
+      if (a.x !== b.x) {
+        continue;
+      }
+      const minY = a.y < b.y ? a.y : b.y;
+      const maxY = a.y > b.y ? a.y : b.y;
+      // Half-open [minY, maxY) avoids vertex double-counting; edge strictly right of cell center (a.x >= cx + 1)
+      if (cy >= minY && cy < maxY && a.x > cx) {
+        crossings++;
+      }
+    }
+    return (crossings & 1) === 1;
+  }
+
+  /**
+   * General ray-casting fallback for arbitrary polygons.
    */
   function isPointInPolygon(px, py, polygon) {
+    if (!Array.isArray(polygon) || polygon.length < 3) {
+      return false;
+    }
+    if (Number.isInteger(px - 0.5) && Number.isInteger(py - 0.5)) {
+      const isOrthogonal = polygon.every((p, idx) => {
+        const q = polygon[(idx + 1) % polygon.length];
+        return p.x === q.x || p.y === q.y;
+      });
+      if (isOrthogonal) {
+        return isCellInsideOrthogonalPolygon(Math.floor(px), Math.floor(py), polygon);
+      }
+    }
     let inside = false;
     for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
       const xi = polygon[i].x;
       const yi = polygon[i].y;
       const xj = polygon[j].x;
       const yj = polygon[j].y;
-
+      if (yi === yj) continue;
       const intersect =
         yi > py !== yj > py &&
         px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
@@ -382,9 +423,65 @@
   }
 
   /**
+   * Deduplicate cell coordinates and filter out non-playable or already-captured cells.
+   */
+  function sanitizeCapturedCells(grid, cells, dampersActive) {
+    if (!Array.isArray(cells) || cells.length === 0) {
+      return [];
+    }
+    const rows = grid.length;
+    const cols = rows > 0 ? grid[0].length : 0;
+    const seen = new Set();
+    const unique = [];
+
+    for (const c of cells) {
+      if (!c || !Number.isInteger(c.x) || !Number.isInteger(c.y)) {
+        continue;
+      }
+      if (c.x < 0 || c.y < 0 || c.x >= cols || c.y >= rows) {
+        continue;
+      }
+      if (!isCellUncapturedPlayable(grid[c.y][c.x], dampersActive)) {
+        continue;
+      }
+      const key = `${c.x},${c.y}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        unique.push({ x: c.x, y: c.y });
+      }
+    }
+    return unique;
+  }
+
+  /**
+   * Validate that a list of grid nodes forms a valid orthogonal grid-edge sequence.
+   */
+  function validateOrthogonalTrace(grid, nodes) {
+    if (!Array.isArray(grid) || grid.length === 0 || !Array.isArray(nodes) || nodes.length < 2) {
+      return { valid: false, reason: "INVALID TRACE LENGTH" };
+    }
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      if (!n || !Number.isInteger(n.x) || !Number.isInteger(n.y) || !isValidNode(grid, n.x, n.y)) {
+        return { valid: false, reason: "OUT-OF-BOUNDS POLYGON NODE" };
+      }
+      if (i > 0) {
+        const prev = nodes[i - 1];
+        if (Math.abs(n.x - prev.x) + Math.abs(n.y - prev.y) !== 1) {
+          return { valid: false, reason: "NON-ORTHOGONAL POLYGON EDGE" };
+        }
+      }
+    }
+    return { valid: true, reason: "" };
+  }
+
+  /**
    * Solve which uncaptured playable cells lie strictly inside a closed self-loop polygon.
    */
   function solveSelfLoopCapture(grid, cycleNodes, dampersActive) {
+    if (!Array.isArray(cycleNodes) || cycleNodes.length < 4) {
+      return { capturedCells: [], shoelaceArea: 0 };
+    }
     const rows = grid.length;
     const cols = rows > 0 ? grid[0].length : 0;
 
@@ -393,27 +490,136 @@
     let minY = rows;
     let maxY = 0;
     for (const p of cycleNodes) {
+      if (!p || !Number.isInteger(p.x) || !Number.isInteger(p.y)) {
+        return { capturedCells: [], shoelaceArea: 0 };
+      }
       if (p.x < minX) minX = p.x;
       if (p.x > maxX) maxX = p.x;
       if (p.y < minY) minY = p.y;
       if (p.y > maxY) maxY = p.y;
     }
 
-    const capturedCells = [];
+    const rawCells = [];
     for (let y = Math.max(0, minY); y < Math.min(rows, maxY); y++) {
       for (let x = Math.max(0, minX); x < Math.min(cols, maxX); x++) {
         if (!isCellUncapturedPlayable(grid[y][x], dampersActive)) {
           continue;
         }
-        if (isPointInPolygon(x + 0.5, y + 0.5, cycleNodes)) {
-          capturedCells.push({ x, y });
+        if (isCellInsideOrthogonalPolygon(x, y, cycleNodes)) {
+          rawCells.push({ x, y });
         }
       }
     }
 
     return {
-      capturedCells,
+      capturedCells: sanitizeCapturedCells(grid, rawCells, dampersActive),
       shoelaceArea: computePolygonArea(cycleNodes)
+    };
+  }
+
+  /**
+   * Convert a closed boundary trace + closing node into a validated region
+   * and compute its exact enclosed integer grid-cell area safely.
+   */
+  function evaluateClosedBoundary(grid, traceNodes, closingNode, dampersActive) {
+    if (!Array.isArray(traceNodes) || traceNodes.length < 2 || !closingNode) {
+      return {
+        valid: false,
+        closureType: "NONE",
+        reason: "INCOMPLETE BOUNDARY",
+        polygon: [],
+        cells: [],
+        area: 0
+      };
+    }
+
+    const fullTrace = traceNodes.concat([{ x: closingNode.x, y: closingNode.y }]);
+    const check = validateOrthogonalTrace(grid, fullTrace);
+    if (!check.valid) {
+      return {
+        valid: false,
+        closureType: "INVALID",
+        reason: check.reason,
+        polygon: fullTrace,
+        cells: [],
+        area: 0
+      };
+    }
+
+    // 1. Check for self-loop polygon closure onto starting point or earlier trace node
+    let selfLoopIdx = -1;
+    for (let i = 0; i <= traceNodes.length - 3; i++) {
+      if (traceNodes[i].x === closingNode.x && traceNodes[i].y === closingNode.y) {
+        selfLoopIdx = i;
+        break;
+      }
+    }
+
+    if (selfLoopIdx !== -1) {
+      const polygon = traceNodes.slice(selfLoopIdx);
+      const shoelace = computePolygonArea(polygon);
+      if (shoelace <= 0) {
+        return {
+          valid: false,
+          closureType: "SELF_LOOP",
+          reason: "ZERO-AREA POLYGON",
+          polygon,
+          cells: [],
+          area: 0
+        };
+      }
+      const res = solveSelfLoopCapture(grid, polygon, dampersActive);
+      if (res.capturedCells.length === 0) {
+        return {
+          valid: false,
+          closureType: "SELF_LOOP",
+          reason: "NO ENCLOSED PLAYABLE CELLS",
+          polygon,
+          cells: [],
+          area: 0
+        };
+      }
+      return {
+        valid: true,
+        closureType: "SELF_LOOP",
+        reason: "",
+        polygon,
+        cells: res.capturedCells,
+        area: res.capturedCells.length
+      };
+    }
+
+    // 2. Check for boundary-to-boundary split closure
+    if (isSafeBoundaryNode(grid, closingNode.x, closingNode.y, dampersActive)) {
+      const split = solveBoundaryCapture(grid, fullTrace, dampersActive);
+      const cleanCells = sanitizeCapturedCells(grid, split.capturedCells, dampersActive);
+      if (cleanCells.length === 0) {
+        return {
+          valid: false,
+          closureType: "BOUNDARY_SPLIT",
+          reason: "UNCLOSED / ZERO-AREA TRACE",
+          polygon: fullTrace,
+          cells: [],
+          area: 0
+        };
+      }
+      return {
+        valid: true,
+        closureType: "BOUNDARY_SPLIT",
+        reason: "",
+        polygon: fullTrace,
+        cells: cleanCells,
+        area: cleanCells.length
+      };
+    }
+
+    return {
+      valid: false,
+      closureType: "OPEN",
+      reason: "BOUNDARY NOT CLOSED",
+      polygon: fullTrace,
+      cells: [],
+      area: 0
     };
   }
 
@@ -548,9 +754,13 @@
     isEdgeInTrace,
     findNodePath,
     computePolygonArea,
+    isCellInsideOrthogonalPolygon,
     isPointInPolygon,
+    sanitizeCapturedCells,
+    validateOrthogonalTrace,
     solveBoundaryCapture,
     solveSelfLoopCapture,
+    evaluateClosedBoundary,
     checkSweeperHitsTrace,
     checkPulseRingHitsTrace,
     findSafeSpawnNode,
