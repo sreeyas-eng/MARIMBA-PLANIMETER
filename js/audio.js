@@ -41,7 +41,41 @@
 
     toggleMute() {
       this.muted = !this.muted;
+      if (!this.muted) {
+        this.ensureContext();
+        this.playButtonClick();
+      }
       return this.muted;
+    }
+
+    setMuted(muted) {
+      this.muted = Boolean(muted);
+      if (!this.muted) {
+        this.ensureContext();
+      }
+      return this.muted;
+    }
+
+    playButtonClick() {
+      this.playTone(659.25, 0.055, "triangle", 0.04, 0);
+      this.playTone(987.77, 0.07, "sine", 0.03, 0.02);
+    }
+
+    playTraceStart() {
+      this.playTone(523.25, 0.12, "triangle", 0.055, 0);
+      this.playTone(783.99, 0.16, "sine", 0.045, 0.035);
+    }
+
+    playTideShift(phase) {
+      if (phase === "FLOOD") {
+        this.playTone(293.66, 0.16, "sine", 0.045, 0);
+        this.playTone(392.0, 0.22, "triangle", 0.05, 0.06);
+        this.playTone(523.25, 0.26, "sine", 0.04, 0.12);
+      } else {
+        this.playTone(523.25, 0.16, "sine", 0.045, 0);
+        this.playTone(392.0, 0.22, "triangle", 0.05, 0.06);
+        this.playTone(293.66, 0.26, "sine", 0.04, 0.12);
+      }
     }
 
     playTone(freq, duration, type, gainPeak, delaySec) {
@@ -120,6 +154,22 @@
       const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
       notes.forEach((f, i) => {
         this.playTone(f, 0.35, "triangle", 0.08, i * 0.07);
+      });
+    }
+
+    playVictoryFanfare() {
+      const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5, 1567.98];
+      notes.forEach((f, i) => {
+        this.playTone(f, 0.48, "triangle", 0.085, i * 0.075);
+      });
+      this.playTone(523.25, 0.65, "sine", 0.06, 0.25);
+      this.playTone(1046.5, 0.72, "sine", 0.065, 0.38);
+    }
+
+    playGameOver() {
+      const notes = [392.0, 329.63, 293.66, 220.0, 146.83];
+      notes.forEach((f, i) => {
+        this.playTone(f, 0.28, "triangle", 0.07, i * 0.09);
       });
     }
   }

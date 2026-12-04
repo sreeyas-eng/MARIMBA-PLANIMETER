@@ -88,6 +88,9 @@
           hazardHits: 0
         },
         levelCompleteGuardTimer: 0,
+        instructionsReturnPhase: "TITLE",
+        hoverButtonAction: null,
+        transitionAlpha: 0,
         dampersActive: false,
         damperWarning: false,
         beatTimer: 0,
@@ -323,6 +326,7 @@
         };
       }
 
+      s.transitionAlpha = 0.45;
       this.renderer.resize(level.cols, level.rows);
       this.announceStatus(`Stage ${level.id}: ${level.name}`);
     }
@@ -335,9 +339,15 @@
     }
 
     setPhase(nextPhase) {
+      const prev = this.state.phase;
       this.state.phase = nextPhase;
       if (nextPhase === "LEVEL_COMPLETE") {
         this.state.levelCompleteGuardTimer = 0.45;
+      } else if (nextPhase === "GAME_OVER" && prev !== "GAME_OVER") {
+        this.audio.playGameOver();
+      }
+      if (prev !== nextPhase && (nextPhase === "PLAYING" || nextPhase === "LEVEL_INTRO")) {
+        this.state.transitionAlpha = Math.max(this.state.transitionAlpha, 0.35);
       }
       this.announceStatus(`Game state: ${nextPhase}`);
     }
@@ -345,6 +355,10 @@
     update(dt) {
       const s = this.state;
       s.elapsed += dt;
+
+      if (s.transitionAlpha > 0) {
+        s.transitionAlpha = Math.max(0, s.transitionAlpha - dt * 1.8);
+      }
 
       if (s.levelCompleteGuardTimer > 0) {
         s.levelCompleteGuardTimer = Math.max(0, s.levelCompleteGuardTimer - dt);
@@ -399,15 +413,24 @@
 
         if (act.type === "pause") {
           if (s.phase === "PLAYING") {
+            this.audio.playButtonClick();
             this.setPhase("PAUSED");
           } else if (s.phase === "PAUSED") {
+            this.audio.playButtonClick();
             this.setPhase("PLAYING");
+          } else if (s.phase === "INSTRUCTIONS") {
+            this.audio.playButtonClick();
+            this.setPhase(s.instructionsReturnPhase || "TITLE");
+          } else if (s.phase === "LEVEL_SELECT" || s.phase === "LEVEL_INTRO") {
+            this.audio.playButtonClick();
+            this.setPhase("TITLE");
           }
           continue;
         }
 
         if (act.type === "restart") {
           if (s.phase === "PLAYING" || s.phase === "PAUSED" || s.phase === "GAME_OVER") {
+            this.audio.playButtonClick();
             this.loadLevel(s.levelIndex, s.levelIndex > 0 && s.phase === "GAME_OVER");
             this.setPhase("PLAYING");
           }
@@ -489,9 +512,29 @@
       const s = this.state;
       if (actionId === "toggleMute") {
         s.muted = this.audio.toggleMute();
-      } else if (actionId === "togglePause") {
+        return;
+      }
+      this.audio.playButtonClick();
+
+      if (actionId === "togglePause") {
         if (s.phase === "PLAYING") this.setPhase("PAUSED");
         else if (s.phase === "PAUSED") this.setPhase("PLAYING");
+      } else if (actionId === "openLevelSelect") {
+        this.setPhase("LEVEL_SELECT");
+      } else if (actionId === "openInstructions") {
+        if (s.phase !== "INSTRUCTIONS") {
+          s.instructionsReturnPhase = s.phase;
+        }
+        this.setPhase("INSTRUCTIONS");
+      } else if (actionId === "closeInstructions") {
+        this.setPhase(s.instructionsReturnPhase || "TITLE");
+      } else if (actionId === "backToMenu") {
+        this.setPhase("TITLE");
+      } else if (actionId === "beginStage") {
+        this.setPhase("PLAYING");
+      } else if (actionId === "startSelectedStage") {
+        this.loadLevel(s.levelIndex, false);
+        this.setPhase("LEVEL_INTRO");
       } else if (actionId === "confirm") {
         this.handleConfirmAction(true);
       } else if (actionId === "nextLevel") {
@@ -502,7 +545,7 @@
       } else if (actionId === "playAgain") {
         s.sessionStats = { totalPlayTime: 0, totalCapturedCells: 0, hazardHits: 0 };
         this.loadLevel(0, false);
-        this.setPhase("PLAYING");
+        this.setPhase("LEVEL_INTRO");
       } else if (actionId === "restartGame") {
         s.sessionProgress = { completedLevels: [], highestUnlockedIndex: 0 };
         this.saveSessionProgress();
@@ -521,10 +564,11 @@
       }
       if (!this.isLevelUnlocked(idx)) {
         this.announceStatus(`Stage ${idx + 1} is locked. Complete previous stage first.`);
+        this.audio.playInvalid();
         return false;
       }
       this.loadLevel(idx, false);
-      this.setPhase("PLAYING");
+      this.setPhase("LEVEL_INTRO");
       return true;
     }
 
@@ -540,7 +584,7 @@
         return false;
       }
       this.loadLevel(nextIdx, true);
-      this.setPhase("PLAYING");
+      this.setPhase("LEVEL_INTRO");
       return true;
     }
 
@@ -549,6 +593,14 @@
       this.audio.ensureContext();
 
       if (s.phase === "TITLE") {
+        this.loadLevel(s.levelIndex, false);
+        this.setPhase("LEVEL_INTRO");
+      } else if (s.phase === "LEVEL_SELECT") {
+        this.loadLevel(s.levelIndex, false);
+        this.setPhase("LEVEL_INTRO");
+      } else if (s.phase === "INSTRUCTIONS") {
+        this.setPhase(s.instructionsReturnPhase || "TITLE");
+      } else if (s.phase === "LEVEL_INTRO") {
         this.setPhase("PLAYING");
       } else if (s.phase === "PAUSED") {
         this.setPhase("PLAYING");
@@ -562,8 +614,9 @@
         this.loadLevel(s.levelIndex, false);
         this.setPhase("PLAYING");
       } else if (s.phase === "VICTORY") {
+        s.sessionStats = { totalPlayTime: 0, totalCapturedCells: 0, hazardHits: 0 };
         this.loadLevel(0, false);
-        this.setPhase("PLAYING");
+        this.setPhase("LEVEL_INTRO");
       } else if (s.phase === "PLAYING") {
         if (
           s.network.mode === "MULTI_NODE" &&
@@ -740,7 +793,19 @@
 
     updateHoverPreview() {
       const s = this.state;
-      if (s.phase !== "PLAYING" || !this.input.pointer.inside) {
+      const hoveredBtn = this.input.pointer.inside
+        ? this.renderer.findHitButton(this.input.pointer.x, this.input.pointer.y)
+        : null;
+      s.hoverButtonAction = hoveredBtn ? hoveredBtn.action : null;
+      if (this.renderer && this.renderer.canvas) {
+        this.renderer.canvas.style.cursor = hoveredBtn
+          ? "pointer"
+          : s.phase === "PLAYING"
+          ? "crosshair"
+          : "default";
+      }
+
+      if (s.phase !== "PLAYING" || !this.input.pointer.inside || hoveredBtn) {
         s.hoverNode = null;
         s.previewPath = [];
         s.previewValid = true;
@@ -1022,6 +1087,7 @@
           s.network.anchorNode = { x: p.gridNode.x, y: p.gridNode.y };
         }
         s.network.traceState = "ACTIVE";
+        this.audio.playTraceStart();
       } else if (s.activeTrace.length === 0 && s.network.mode === "TWO_NODE") {
         // Repositioning two-node planimeter along valid boundary
         s.network.anchorNode = { x: p.gridNode.x, y: p.gridNode.y };
@@ -1100,7 +1166,7 @@
           life: 1.3,
           maxLife: 1.3
         });
-        this.audio.playStep(tide.phase === "FLOOD" ? 8 : 2, false);
+        this.audio.playTideShift(tide.phase);
       }
 
       // Consistent, fair tidal drift ONLY while idle on a safe boundary (never during active traces!)
@@ -1385,8 +1451,12 @@
       // Exact level target completion check (never award victory for incorrect area)
       if (s.capturedCount === s.level.targetCells) {
         this.markLevelCompleted(s.levelIndex, s.level.id);
-        this.audio.playLevelClear();
         const isFinal = s.levelIndex + 1 >= MPP.Levels.LEVEL_DEFINITIONS.length;
+        if (isFinal) {
+          this.audio.playVictoryFanfare();
+        } else {
+          this.audio.playLevelClear();
+        }
         this.setPhase(isFinal ? "VICTORY" : "LEVEL_COMPLETE");
       }
     }

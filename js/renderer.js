@@ -54,11 +54,12 @@
       this.layout.cols = cols;
       this.layout.rows = rows;
 
-      const compact = this.width < 680 || this.height < 480;
-      const hudHeight = compact ? 64 : 76;
+      const twoRowHud = this.width < 1140;
+      const compact = this.width < 680 || this.height < 500;
+      const hudHeight = twoRowHud ? (compact ? 84 : 92) : 76;
       const footerHeight = compact ? 28 : 34;
-      const padX = compact ? 14 : 28;
-      const padY = compact ? 10 : 36;
+      const padX = compact ? 12 : 26;
+      const padY = compact ? 10 : 32;
 
       const availW = Math.max(120, this.width - padX * 2);
       const availH = Math.max(120, this.height - hudHeight - footerHeight - padY * 2);
@@ -74,6 +75,7 @@
       this.layout = {
         hudHeight,
         footerHeight,
+        twoRowHud,
         paddingX: padX,
         paddingY: padY,
         cellSize,
@@ -155,6 +157,13 @@
 
       if (state.phase !== "PLAYING") {
         this.drawOverlay(state);
+      }
+
+      if (state.transitionAlpha > 0) {
+        ctx.save();
+        ctx.fillStyle = `rgba(6, 9, 15, ${Math.min(0.85, state.transitionAlpha)})`;
+        ctx.fillRect(0, 0, this.width, this.height);
+        ctx.restore();
       }
     }
 
@@ -343,6 +352,31 @@
       const beatPulse = Math.max(0, 1 - state.beatProgress * 2.2) * 0.035;
 
       ctx.save();
+      // Twin subtle amphitheater stage spotlights illuminating the marimba deck
+      const spotL = ctx.createLinearGradient(width * 0.18, 0, cx, cy);
+      spotL.addColorStop(0, "rgba(34, 211, 238, 0.06)");
+      spotL.addColorStop(1, "rgba(34, 211, 238, 0)");
+      ctx.fillStyle = spotL;
+      ctx.beginPath();
+      ctx.moveTo(width * 0.12, 0);
+      ctx.lineTo(width * 0.3, 0);
+      ctx.lineTo(cx + baseR * 0.85, cy + baseR * 0.5);
+      ctx.lineTo(cx - baseR * 0.9, cy + baseR * 0.5);
+      ctx.closePath();
+      ctx.fill();
+
+      const spotR = ctx.createLinearGradient(width * 0.82, 0, cx, cy);
+      spotR.addColorStop(0, "rgba(245, 176, 65, 0.055)");
+      spotR.addColorStop(1, "rgba(245, 176, 65, 0)");
+      ctx.fillStyle = spotR;
+      ctx.beginPath();
+      ctx.moveTo(width * 0.7, 0);
+      ctx.lineTo(width * 0.88, 0);
+      ctx.lineTo(cx + baseR * 0.9, cy + baseR * 0.5);
+      ctx.lineTo(cx - baseR * 0.85, cy + baseR * 0.5);
+      ctx.closePath();
+      ctx.fill();
+
       for (let i = 1; i <= 5; i++) {
         const r = baseR + i * 42;
         ctx.beginPath();
@@ -541,6 +575,9 @@
       ctx.lineCap = "round";
       if (opts.dash) {
         ctx.setLineDash(opts.dash);
+        if (typeof opts.dashOffset === "number") {
+          ctx.lineDashOffset = opts.dashOffset;
+        }
       }
       if (opts.glow) {
         ctx.shadowColor = opts.glow;
@@ -854,7 +891,7 @@
       const lineColor = isInvalid ? "#ef4444" : "#22d3ee";
       const glowColor = isInvalid ? "rgba(239, 68, 68, 0.8)" : "rgba(34, 211, 238, 0.75)";
 
-      // Draw segments connecting planimeter nodes
+      // Draw segments connecting planimeter nodes with animated harmonic pulse
       for (let i = 0; i < trace.length - 1; i++) {
         this.drawBoundarySegment(trace[i].x, trace[i].y, trace[i + 1].x, trace[i + 1].y, {
           color: lineColor,
@@ -862,6 +899,14 @@
           glow: glowColor,
           glowBlur: 10
         });
+        if (!isInvalid) {
+          this.drawBoundarySegment(trace[i].x, trace[i].y, trace[i + 1].x, trace[i + 1].y, {
+            color: "rgba(236, 254, 255, 0.65)",
+            width: 1.5,
+            dash: [5, 7],
+            dashOffset: -state.elapsed * 26
+          });
+        }
       }
 
       // Connect last committed trace node to the tracing node's interpolated position
@@ -1156,86 +1201,187 @@
 
     /**
      * Reusable primitive: Draw clean arcade-style HUD bar and interactive buttons.
+     * Supports spacious 1-row layout (>= 1140px) and crisp 2-row layout (< 1140px).
      */
     drawHUD(state) {
       const ctx = this.ctx;
       const { width, layout } = this;
       const h = layout.hudHeight;
-      const compact = width < 720;
+      const twoRow = layout.twoRowHud;
+      const compact = width < 680;
 
       ctx.save();
-      ctx.fillStyle = "rgba(13, 18, 28, 0.92)";
+      ctx.fillStyle = "rgba(11, 16, 26, 0.94)";
       ctx.fillRect(0, 0, width, h);
 
-      ctx.strokeStyle = "rgba(51, 65, 85, 0.8)";
+      ctx.strokeStyle = "rgba(51, 65, 85, 0.85)";
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(0, h - 0.5);
       ctx.lineTo(width, h - 0.5);
       ctx.stroke();
 
-      const pad = compact ? 10 : 20;
-      const midY = h * 0.5;
-
-      // 1. Level Progress & Stage Pill (left)
-      ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
+      const pad = compact ? 10 : 18;
+      const row1Y = twoRow ? 25 : h * 0.5;
+      const row2Y = 67;
       const pct = Math.min(1, state.capturedCount / Math.max(1, state.level.targetCells));
       const remaining = Math.max(0, state.level.targetCells - state.capturedCount);
 
+      // 1. Level Progress & Stage Name (Top-Left)
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
       ctx.fillStyle = "#22d3ee";
-      ctx.font = `700 ${compact ? 10 : 11}px Inter, Segoe UI, sans-serif`;
+      ctx.font = `700 ${compact ? 9.5 : 10.5}px Inter, Segoe UI, sans-serif`;
       ctx.fillText(
         `STAGE ${state.level.id}/${MPP.Levels.LEVEL_DEFINITIONS.length} · ${Math.round(pct * 100)}%`,
         pad,
-        midY - 14
+        row1Y - (twoRow ? 10 : 13)
       );
 
       ctx.fillStyle = "#f8fafc";
-      ctx.font = `700 ${compact ? 12 : 15}px Inter, Segoe UI, sans-serif`;
-      ctx.fillText(state.level.name.toUpperCase(), pad, midY + 7, compact ? 130 : 210);
-
-      // 2. Territory Telemetry: Captured, Target, Remaining & Progress Bar (center)
-      const hasRhythm = state.rhythm && state.rhythm.enabled;
-      const centerX = compact ? width * 0.41 : hasRhythm ? width * 0.335 : width * 0.42;
-      const barW = compact ? Math.min(108, width * 0.2) : hasRhythm ? Math.min(176, width * 0.15) : Math.min(240, width * 0.24);
-      const barH = 10;
-      const barX = centerX - barW * 0.5;
-      const barY = midY + 7;
-
-      ctx.textAlign = "center";
-      ctx.fillStyle = "#cbd5e1";
-      ctx.font = `600 ${compact ? 10 : 11.5}px Inter, Segoe UI, sans-serif`;
+      ctx.font = `700 ${compact ? 11.5 : twoRow ? 13.5 : 14.5}px Inter, Segoe UI, sans-serif`;
       ctx.fillText(
-        compact
-          ? `CAP ${state.capturedCount} / TGT ${state.level.targetCells} · REM ${remaining}`
-          : hasRhythm
-          ? `CAPTURED ${state.capturedCount} / ${state.level.targetCells}  ·  REM ${remaining}`
-          : `CAPTURED: ${state.capturedCount}  ·  TARGET: ${state.level.targetCells}  ·  REMAINING: ${remaining}`,
-        centerX,
-        midY - 12
+        state.level.name.toUpperCase(),
+        pad,
+        row1Y + (twoRow ? 8 : 8),
+        twoRow ? Math.min(190, width * 0.27) : 178
       );
 
-      ctx.fillStyle = "#1e293b";
-      this.roundRect(ctx, barX, barY, barW, barH, 5);
-      ctx.fill();
+      // 2. Right Action Buttons (?, Mute, Pause) + Score + Lives
+      const rightEdge = width - pad;
+      const btnSize = twoRow ? 28 : 30;
+      const btnGap = 6;
+      const btnY = row1Y - btnSize * 0.5;
+      const pauseBtnX = rightEdge - btnSize;
+      const muteBtnX = pauseBtnX - btnSize - btnGap;
+      const helpBtnX = muteBtnX - btnSize - btnGap;
 
-      if (pct > 0) {
-        ctx.fillStyle = remaining === 0 ? "#34d399" : "#f5b041";
-        this.roundRect(ctx, barX, barY, Math.max(8, barW * pct), barH, 5);
+      this.drawHudIconButton(helpBtnX, btnY, btnSize, btnSize, "?", state.phase === "INSTRUCTIONS", "openInstructions", state);
+      this.drawHudIconButton(muteBtnX, btnY, btnSize, btnSize, state.muted ? "OFF" : "SND", !state.muted, "toggleMute", state);
+      this.drawHudIconButton(pauseBtnX, btnY, btnSize, btnSize, state.phase === "PAUSED" ? "▶" : "❚❚", state.phase === "PAUSED", "togglePause", state);
+
+      const scoreX = helpBtnX - (compact ? 10 : 14);
+      ctx.textAlign = "right";
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = `800 ${compact ? 13 : 15.5}px Inter, Segoe UI, sans-serif`;
+      ctx.fillText(String(state.score).padStart(5, "0"), scoreX, row1Y - 8);
+
+      ctx.fillStyle = state.combo > 1 ? "#34d399" : "#94a3b8";
+      ctx.font = `700 ${compact ? 9.5 : 10.5}px Inter, Segoe UI, sans-serif`;
+      ctx.fillText(`COMBO x${state.combo}`, scoreX, row1Y + 9);
+
+      // Player Lives / Integrity Pill (ALWAYS visible on all levels)
+      const livesW = compact ? 64 : 74;
+      const livesH = twoRow ? 34 : 42;
+      const livesX = scoreX - (compact ? 62 : 76) - livesW;
+      const livesY = row1Y - livesH * 0.5;
+      this.drawLivesPill(livesX, livesY, livesW, livesH, state);
+
+      // 3. Territory Telemetry Pill (Captured / Exact Target / Remaining + Progress Bar)
+      const terrW = twoRow
+        ? Math.max(150, Math.min(250, livesX - (pad + (compact ? 120 : 186)) - 16))
+        : 214;
+      const terrX = twoRow
+        ? Math.max(pad + (compact ? 120 : 186) + 8, (pad + 180 + livesX) * 0.5 - terrW * 0.5)
+        : pad + 190;
+      if (terrW >= 120) {
+        const barH = 8;
+        const terrCenter = terrX + terrW * 0.5;
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#cbd5e1";
+        ctx.font = `600 ${compact ? 9.5 : 11}px Inter, Segoe UI, sans-serif`;
+        ctx.fillText(
+          compact
+            ? `CAP ${state.capturedCount}/${state.level.targetCells} · REM ${remaining}`
+            : `CAP ${state.capturedCount}  ·  TGT ${state.level.targetCells}  ·  REM ${remaining}`,
+          terrCenter,
+          row1Y - 9,
+          terrW
+        );
+
+        ctx.fillStyle = "#1e293b";
+        this.roundRect(ctx, terrX, row1Y + 5, terrW, barH, 4);
         ctx.fill();
+        if (pct > 0) {
+          ctx.fillStyle = remaining === 0 ? "#34d399" : "#f5b041";
+          this.roundRect(ctx, terrX, row1Y + 5, Math.max(8, terrW * pct), barH, 4);
+          ctx.fill();
+        }
       }
 
-      // Tracing / Network Status Badge + Node Count
+      // 4. Status Telemetry Pills: Network, Tide Phase, Dampers Status
+      const netW = twoRow ? Math.min(114, width * 0.25) : 112;
+      const tideW = twoRow ? Math.min(116, width * 0.25) : 114;
+      const damW = twoRow ? Math.min(138, width * 0.31) : 136;
+      const statusGap = twoRow ? 8 : 10;
+      const pillH = twoRow ? 34 : 42;
+      const statusTotalW = netW + tideW + damW + statusGap * 2;
+
+      let statusStartX;
+      let statusY;
+      if (twoRow) {
+        statusStartX = Math.max(pad, (width - statusTotalW) * 0.5);
+        statusY = row2Y - pillH * 0.5;
+        ctx.strokeStyle = "rgba(30, 41, 59, 0.9)";
+        ctx.beginPath();
+        ctx.moveTo(pad, 46);
+        ctx.lineTo(width - pad, 46);
+        ctx.stroke();
+      } else {
+        const freeStart = terrX + terrW + 12;
+        const freeSpan = Math.max(0, livesX - 12 - freeStart);
+        statusStartX = freeStart + Math.max(0, (freeSpan - statusTotalW) * 0.5);
+        statusY = row1Y - pillH * 0.5;
+      }
+
+      this.drawNetworkPill(statusStartX, statusY, netW, pillH, state);
+      this.drawTidePill(statusStartX + netW + statusGap, statusY, tideW, pillH, state);
+      this.drawDamperPill(statusStartX + netW + tideW + statusGap * 2, statusY, damW, pillH, state);
+
+      ctx.restore();
+    }
+
+    drawLivesPill(x, y, w, h, state) {
+      const ctx = this.ctx;
+      const low = state.integrity <= 1;
+      ctx.save();
+      ctx.fillStyle = low ? "rgba(225, 29, 72, 0.16)" : "rgba(15, 23, 42, 0.72)";
+      this.roundRect(ctx, x, y, w, h, 8);
+      ctx.fill();
+      ctx.strokeStyle = low ? "rgba(251, 113, 133, 0.65)" : "rgba(51, 65, 85, 0.85)";
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "700 8.5px Inter, Segoe UI, sans-serif";
+      ctx.fillText("LIVES", x + w * 0.5, y + (h < 38 ? 10 : 12));
+
+      const spacing = 15;
+      const startPipX = x + w * 0.5 - ((state.maxIntegrity - 1) * spacing) * 0.5;
+      const pipY = y + (h < 38 ? 23 : 28);
+      for (let i = 0; i < state.maxIntegrity; i++) {
+        const px = startPipX + i * spacing;
+        const alive = i < state.integrity;
+        ctx.beginPath();
+        ctx.arc(px, pipY, alive ? 4.8 : 4.2, 0, Math.PI * 2);
+        ctx.fillStyle = alive ? "#fb7185" : "#1e293b";
+        ctx.fill();
+        if (alive) {
+          ctx.strokeStyle = "#ffe4e6";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    drawNetworkPill(x, y, w, h, state) {
+      const ctx = this.ctx;
       const net = state.network || { traceState: "INACTIVE", nodeCount: 2, activeNodeIndex: 1, mode: "TWO_NODE" };
       const traceState = net.traceState || "INACTIVE";
       const nodeCount = net.nodeCount || 2;
-      const badgeW = compact ? 76 : net.mode === "MULTI_NODE" ? 122 : hasRhythm ? 104 : 116;
-      const badgeX = centerX + barW * 0.5 + (compact ? 48 : hasRhythm ? 74 : 84);
-      const badgeH = 42;
-      const badgeY = midY - badgeH * 0.5;
-
-      const statusPalette =
+      const pal =
         traceState === "INVALID"
           ? { bg: "rgba(239, 68, 68, 0.22)", border: "#ef4444", text: "#fca5a5" }
           : traceState === "READY"
@@ -1244,40 +1390,93 @@
           ? { bg: "rgba(34, 211, 238, 0.16)", border: "#22d3ee", text: "#67e8f9" }
           : { bg: "rgba(245, 176, 65, 0.14)", border: "rgba(245, 176, 65, 0.65)", text: "#fde68a" };
 
-      ctx.fillStyle = statusPalette.bg;
-      this.roundRect(ctx, badgeX - badgeW * 0.5, badgeY, badgeW, badgeH, 8);
+      ctx.save();
+      ctx.fillStyle = pal.bg;
+      this.roundRect(ctx, x, y, w, h, 8);
       ctx.fill();
-      ctx.strokeStyle = statusPalette.border;
-      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = pal.border;
+      ctx.lineWidth = 1.3;
       ctx.stroke();
 
+      ctx.textAlign = "center";
       ctx.fillStyle = "#94a3b8";
-      ctx.font = `700 ${compact ? 8 : 9}px Inter, Segoe UI, sans-serif`;
+      ctx.font = "700 8.5px Inter, Segoe UI, sans-serif";
       ctx.fillText(
-        compact
-          ? `NET ${nodeCount}N`
-          : net.mode === "MULTI_NODE"
-          ? `NODES: ${nodeCount} (N${net.activeNodeIndex + 1})`
-          : `NETWORK (${nodeCount} NODES)`,
-        badgeX,
-        badgeY + 13
+        net.mode === "MULTI_NODE" ? `NODES: ${nodeCount} (N${net.activeNodeIndex + 1})` : `NET (${nodeCount} NODES)`,
+        x + w * 0.5,
+        y + (h < 38 ? 10 : 13),
+        w - 8
       );
 
-      ctx.fillStyle = statusPalette.text;
-      ctx.font = `800 ${compact ? 11 : 13.5}px Inter, Segoe UI, sans-serif`;
-      ctx.fillText(traceState, badgeX, badgeY + 29);
+      ctx.fillStyle = pal.text;
+      ctx.font = `800 ${h < 38 ? 11 : 12.5}px Inter, Segoe UI, sans-serif`;
+      ctx.fillText(traceState, x + w * 0.5, y + (h < 38 ? 24 : 29), w - 8);
+      ctx.restore();
+    }
 
-      // Off-Beat Hazard Status & Rhythm Timing Bar (Level 4+)
-      if (hasRhythm && !compact) {
-        const r = state.rhythm;
-        const rhyW = 148;
-        const rhyH = 42;
-        const rhyX = badgeX + badgeW * 0.5 + 14;
-        const rhyY = midY - rhyH * 0.5;
+    drawTidePill(x, y, w, h, state) {
+      const ctx = this.ctx;
+      const tide = state.tide;
+      const enabled = tide && tide.enabled;
+
+      ctx.save();
+      if (enabled) {
+        const isFlood = tide.phase === "FLOOD";
+        const border = tide.warning ? "#f59e0b" : isFlood ? "#38bdf8" : "#c084fc";
+        const bg = tide.warning
+          ? "rgba(245, 158, 11, 0.2)"
+          : isFlood
+          ? "rgba(56, 189, 248, 0.14)"
+          : "rgba(192, 132, 252, 0.14)";
+
+        ctx.fillStyle = bg;
+        this.roundRect(ctx, x, y, w, h, 8);
+        ctx.fill();
+        ctx.strokeStyle = border;
+        ctx.lineWidth = 1.3;
+        ctx.stroke();
+
+        ctx.textAlign = "center";
+        ctx.fillStyle = tide.warning ? "#fde68a" : "#94a3b8";
+        ctx.font = "700 8.5px Inter, Segoe UI, sans-serif";
+        ctx.fillText(tide.warning ? "REVERSING SOON" : "TIDE CURRENT", x + w * 0.5, y + (h < 38 ? 10 : 13), w - 8);
+
+        ctx.fillStyle = isFlood ? "#7dd3fc" : "#e9d5ff";
+        ctx.font = `800 ${h < 38 ? 10.5 : 11.5}px Inter, Segoe UI, sans-serif`;
+        ctx.fillText(
+          `${tide.phase} ${tide.dx > 0 ? "→" : "←"} ${tide.remaining.toFixed(1)}s`,
+          x + w * 0.5,
+          y + (h < 38 ? 24 : 29),
+          w - 8
+        );
+      } else {
+        ctx.fillStyle = "rgba(15, 23, 42, 0.65)";
+        this.roundRect(ctx, x, y, w, h, 8);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(51, 65, 85, 0.7)";
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#64748b";
+        ctx.font = "700 8.5px Inter, Segoe UI, sans-serif";
+        ctx.fillText("TIDE CURRENT", x + w * 0.5, y + (h < 38 ? 10 : 13));
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = `700 ${h < 38 ? 10.5 : 11.5}px Inter, Segoe UI, sans-serif`;
+        ctx.fillText("CALM STAGE", x + w * 0.5, y + (h < 38 ? 24 : 29));
+      }
+      ctx.restore();
+    }
+
+    drawDamperPill(x, y, w, h, state) {
+      const ctx = this.ctx;
+      const r = state.rhythm;
+      const enabled = r && r.enabled;
+
+      ctx.save();
+      if (enabled) {
         const st = r.hazardStatus;
-
-        const hazColor =
-          st === "ACTIVE" ? "#fb7185" : st === "WARNING" ? "#fbbf24" : "#c4b5fd";
+        const hazColor = st === "ACTIVE" ? "#fb7185" : st === "WARNING" ? "#fbbf24" : "#c4b5fd";
         const hazBg =
           st === "ACTIVE"
             ? "rgba(225, 29, 72, 0.22)"
@@ -1286,22 +1485,21 @@
             : "rgba(139, 92, 246, 0.14)";
 
         ctx.fillStyle = hazBg;
-        this.roundRect(ctx, rhyX, rhyY, rhyW, rhyH, 8);
+        this.roundRect(ctx, x, y, w, h, 8);
         ctx.fill();
         ctx.strokeStyle = hazColor;
-        ctx.lineWidth = 1.4;
+        ctx.lineWidth = 1.3;
         ctx.stroke();
 
         ctx.textAlign = "center";
         ctx.fillStyle = hazColor;
-        ctx.font = "800 10px Inter, Segoe UI, sans-serif";
-        ctx.fillText(`DAMPERS: ${st}`, rhyX + rhyW * 0.5, rhyY + 13);
+        ctx.font = `800 ${h < 38 ? 9 : 9.5}px Inter, Segoe UI, sans-serif`;
+        ctx.fillText(`DAMPERS: ${st}`, x + w * 0.5, y + (h < 38 ? 10 : 13), w - 8);
 
-        // Rhythm measure bar (0 .. cycleBeats) showing off-beat active zone
-        const trackX = rhyX + 12;
-        const trackW = rhyW - 24;
-        const trackY = rhyY + 25;
-        const trackH = 7;
+        const trackX = x + 10;
+        const trackW = w - 20;
+        const trackY = y + (h < 38 ? 20 : 25);
+        const trackH = h < 38 ? 6 : 7;
         ctx.fillStyle = "#0f172a";
         this.roundRect(ctx, trackX, trackY, trackW, trackH, 3);
         ctx.fill();
@@ -1312,141 +1510,118 @@
 
         ctx.fillStyle = "rgba(245, 158, 11, 0.45)";
         ctx.fillRect(warnX, trackY, actX - warnX, trackH);
-        ctx.fillStyle = "rgba(244, 63, 94, 0.7)";
+        ctx.fillStyle = "rgba(244, 63, 94, 0.72)";
         ctx.fillRect(actX, trackY, endX - actX, trackH);
 
-        // Moving playhead needle synced to rhythm
         const playX = trackX + (r.measureBeat / r.cycleBeats) * trackW;
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(playX - 1.5, trackY - 2, 3, trackH + 4);
+      } else {
+        ctx.fillStyle = "rgba(15, 23, 42, 0.65)";
+        this.roundRect(ctx, x, y, w, h, 8);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(51, 65, 85, 0.7)";
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#64748b";
+        ctx.font = "700 8.5px Inter, Segoe UI, sans-serif";
+        ctx.fillText("DAMPENERS", x + w * 0.5, y + (h < 38 ? 10 : 13));
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = `700 ${h < 38 ? 10.5 : 11.5}px Inter, Segoe UI, sans-serif`;
+        ctx.fillText("CLEAR", x + w * 0.5, y + (h < 38 ? 24 : 29));
       }
-
-      // 3. Score, Integrity, Beat & Action Buttons (right)
-      const rightEdge = width - pad;
-
-      // Buttons: Mute & Pause
-      const btnSize = 30;
-      const btnY = midY - btnSize * 0.5;
-      const pauseBtnX = rightEdge - btnSize;
-      const muteBtnX = pauseBtnX - btnSize - 8;
-
-      this.drawHudIconButton(
-        muteBtnX,
-        btnY,
-        btnSize,
-        btnSize,
-        state.muted ? "MUTE" : "SND",
-        !state.muted,
-        "toggleMute"
-      );
-      this.drawHudIconButton(
-        pauseBtnX,
-        btnY,
-        btnSize,
-        btnSize,
-        state.phase === "PAUSED" ? "▶" : "❚❚",
-        state.phase === "PAUSED",
-        "togglePause"
-      );
-
-      // Score & Integrity / Tide Indicator left of buttons
-      const statsX = muteBtnX - 16;
-      ctx.textAlign = "right";
-      ctx.fillStyle = "#f8fafc";
-      ctx.font = `800 ${compact ? 14 : 16}px Inter, Segoe UI, sans-serif`;
-      ctx.fillText(String(state.score).padStart(5, "0"), statsX, midY - 11);
-
-      ctx.fillStyle = state.combo > 1 ? "#34d399" : "#94a3b8";
-      ctx.font = `700 11px Inter, Segoe UI, sans-serif`;
-      ctx.fillText(`COMBO x${state.combo}`, statsX, midY + 7);
-
-      if (!compact) {
-        if (state.tide && state.tide.enabled) {
-          // Tide Direction & Countdown Badge
-          const tide = state.tide;
-          const tideW = 118;
-          const tideH = 42;
-          const tideX = statsX - 88 - tideW;
-          const tideY = midY - tideH * 0.5;
-          const isFlood = tide.phase === "FLOOD";
-          const tideBorder = tide.warning
-            ? "#f59e0b"
-            : isFlood
-            ? "#38bdf8"
-            : "#c084fc";
-          const tideBg = tide.warning
-            ? "rgba(245, 158, 11, 0.2)"
-            : isFlood
-            ? "rgba(56, 189, 248, 0.14)"
-            : "rgba(192, 132, 252, 0.14)";
-
-          ctx.fillStyle = tideBg;
-          this.roundRect(ctx, tideX, tideY, tideW, tideH, 8);
-          ctx.fill();
-          ctx.strokeStyle = tideBorder;
-          ctx.lineWidth = 1.4;
-          ctx.stroke();
-
-          ctx.textAlign = "center";
-          ctx.fillStyle = "#94a3b8";
-          ctx.font = "700 9px Inter, Segoe UI, sans-serif";
-          ctx.fillText(
-            tide.warning ? "REVERSING SOON" : "TIDE CURRENT",
-            tideX + tideW * 0.5,
-            tideY + 13
-          );
-
-          ctx.fillStyle = isFlood ? "#7dd3fc" : "#e9d5ff";
-          ctx.font = "800 12px Inter, Segoe UI, sans-serif";
-          ctx.fillText(
-            `${tide.phase} ${tide.dx > 0 ? "→" : "←"} ${tide.remaining.toFixed(1)}s`,
-            tideX + tideW * 0.5,
-            tideY + 28
-          );
-        } else {
-          // Mallet integrity pips & 4-beat metronome
-          const pipsX = statsX - 96;
-          for (let i = 0; i < state.maxIntegrity; i++) {
-            const px = pipsX - i * 16;
-            ctx.beginPath();
-            ctx.arc(px, midY - 10, 5, 0, Math.PI * 2);
-            ctx.fillStyle = i < state.integrity ? "#fb7185" : "#334155";
-            ctx.fill();
-          }
-          // 4-beat metronome dots
-          const activeBeat = state.beatCount % 4;
-          for (let b = 0; b < 4; b++) {
-            const bx = pipsX - (3 - b) * 11;
-            const isCurrent = b === activeBeat;
-            ctx.beginPath();
-            ctx.arc(bx, midY + 10, isCurrent ? 3.8 : 2.4, 0, Math.PI * 2);
-            ctx.fillStyle = isCurrent ? "#22d3ee" : "#334155";
-            ctx.fill();
-          }
-        }
-      }
-
       ctx.restore();
     }
 
-    drawHudIconButton(x, y, w, h, label, active, actionId) {
+    drawHudIconButton(x, y, w, h, label, active, actionId, state) {
       const ctx = this.ctx;
+      const hovered = state && state.hoverButtonAction === actionId;
       ctx.save();
-      ctx.fillStyle = active ? "rgba(34, 211, 238, 0.16)" : "rgba(30, 41, 59, 0.8)";
+      ctx.fillStyle = hovered
+        ? "rgba(34, 211, 238, 0.28)"
+        : active
+        ? "rgba(34, 211, 238, 0.16)"
+        : "rgba(30, 41, 59, 0.85)";
       this.roundRect(ctx, x, y, w, h, 7);
       ctx.fill();
-      ctx.strokeStyle = active ? "rgba(34, 211, 238, 0.65)" : "rgba(71, 85, 105, 0.7)";
-      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = hovered
+        ? "#67e8f9"
+        : active
+        ? "rgba(34, 211, 238, 0.65)"
+        : "rgba(71, 85, 105, 0.75)";
+      ctx.lineWidth = hovered ? 1.6 : 1.2;
       ctx.stroke();
 
-      ctx.fillStyle = "#e2e8f0";
+      ctx.fillStyle = "#f1f5f9";
       ctx.font = "700 10px Inter, Segoe UI, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(label, x + w * 0.5, y + h * 0.5 + 0.5);
       ctx.restore();
 
-      this.hitButtons.push({ x, y, w, h, action: actionId });
+      if (!state || state.phase === "PLAYING" || state.phase === "PAUSED") {
+        this.hitButtons.push({ x, y, w, h, action: actionId });
+      }
+    }
+
+    /**
+     * Reusable interactive button renderer with hover highlight and hitbox registration.
+     */
+    drawButton(opts, state) {
+      const ctx = this.ctx;
+      const { x, y, w, h, label, action, variant, disabled } = opts;
+      const hovered = !disabled && state && state.hoverButtonAction === action;
+      const v = variant || "secondary";
+
+      ctx.save();
+      if (v === "primary") {
+        const grad = ctx.createLinearGradient(x, y, x + w, y);
+        grad.addColorStop(0, hovered ? "#06b6d4" : "#0891b2");
+        grad.addColorStop(1, hovered ? "#67e8f9" : "#22d3ee");
+        ctx.fillStyle = grad;
+        if (hovered) {
+          ctx.shadowColor = "rgba(34, 211, 238, 0.45)";
+          ctx.shadowBlur = 14;
+        }
+        this.roundRect(ctx, x, y, w, h, 10);
+        ctx.fill();
+        ctx.fillStyle = "#06202c";
+        ctx.font = `800 ${opts.fontSize || 13}px Inter, Segoe UI, sans-serif`;
+      } else if (v === "accent") {
+        ctx.fillStyle = hovered ? "rgba(245, 176, 65, 0.24)" : "rgba(245, 176, 65, 0.14)";
+        this.roundRect(ctx, x, y, w, h, 10);
+        ctx.fill();
+        ctx.strokeStyle = hovered ? "#fde68a" : "#f5b041";
+        ctx.lineWidth = hovered ? 1.8 : 1.3;
+        ctx.stroke();
+        ctx.fillStyle = "#fde68a";
+        ctx.font = `700 ${opts.fontSize || 12}px Inter, Segoe UI, sans-serif`;
+      } else {
+        ctx.fillStyle = disabled
+          ? "rgba(15, 23, 42, 0.65)"
+          : hovered
+          ? "rgba(51, 65, 85, 0.95)"
+          : "rgba(30, 41, 59, 0.92)";
+        this.roundRect(ctx, x, y, w, h, 10);
+        ctx.fill();
+        ctx.strokeStyle = disabled ? "#1e293b" : hovered ? "#22d3ee" : "#475569";
+        ctx.lineWidth = hovered ? 1.7 : 1.3;
+        ctx.stroke();
+        ctx.fillStyle = disabled ? "#64748b" : "#e2e8f0";
+        ctx.font = `700 ${opts.fontSize || 12}px Inter, Segoe UI, sans-serif`;
+      }
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.shadowBlur = 0;
+      ctx.fillText(label, x + w * 0.5, y + h * 0.5 + 0.5, w - 16);
+      ctx.restore();
+
+      if (!disabled && action) {
+        this.hitButtons.push({ x, y, w, h, action });
+      }
     }
 
     drawFooter(state) {
@@ -1455,16 +1630,16 @@
       const fy = height - layout.footerHeight * 0.5;
 
       ctx.save();
-      ctx.fillStyle = "rgba(13, 18, 28, 0.88)";
+      ctx.fillStyle = "rgba(11, 16, 26, 0.92)";
       ctx.fillRect(0, height - layout.footerHeight, width, layout.footerHeight);
 
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillStyle = "#94a3b8";
-      ctx.font = `500 ${width < 680 ? 10 : 12}px Inter, Segoe UI, sans-serif`;
+      ctx.font = `500 ${width < 680 ? 10 : 11.5}px Inter, Segoe UI, sans-serif`;
 
       let msg =
-        "NETWORK: INACTIVE (On Boundary)  •  WASD/Arrows or Click Grid to move  •  Step inside to trace  •  Z: Retract  •  P: Pause";
+        "NETWORK: INACTIVE (On Boundary)  •  WASD/Arrows or Click Grid to move  •  Step inside to trace  •  Z: Retract  •  P: Pause  •  M: Sound";
       if (state.network && state.network.traceState === "INVALID") {
         msg = `TRACE: INVALID — ${state.network.invalidMessage || "Move rejected"}`;
         ctx.fillStyle = "#fca5a5";
@@ -1478,7 +1653,7 @@
         msg = state.lastCaptureSummary;
         ctx.fillStyle = "#fde68a";
       }
-      ctx.fillText(msg, width * 0.5, fy);
+      ctx.fillText(msg, width * 0.5, fy, width - 24);
       ctx.restore();
     }
 
@@ -1487,232 +1662,860 @@
       const { width, height } = this;
 
       ctx.save();
-      ctx.fillStyle = "rgba(7, 10, 16, 0.76)";
+      ctx.fillStyle = "rgba(6, 9, 15, 0.8)";
       ctx.fillRect(0, 0, width, height);
 
-      const isVictory = state.phase === "VICTORY";
-      const cardW = Math.min(isVictory || state.phase === "TITLE" ? 620 : 560, width - 32);
-      const cardH = Math.min(isVictory ? 440 : 395, height - 36);
-      const cardX = (width - cardW) * 0.5;
-      const cardY = (height - cardH) * 0.5;
+      if (state.phase === "TITLE") {
+        this.drawMainMenuOverlay(state);
+      } else if (state.phase === "LEVEL_SELECT") {
+        this.drawLevelSelectOverlay(state);
+      } else if (state.phase === "INSTRUCTIONS") {
+        this.drawInstructionsOverlay(state);
+      } else if (state.phase === "LEVEL_INTRO") {
+        this.drawLevelIntroOverlay(state);
+      } else if (state.phase === "PAUSED") {
+        this.drawPauseOverlay(state);
+      } else if (state.phase === "LEVEL_COMPLETE") {
+        this.drawLevelCompleteOverlay(state);
+      } else if (state.phase === "GAME_OVER") {
+        this.drawGameOverOverlay(state);
+      } else if (state.phase === "VICTORY") {
+        this.drawVictoryOverlay(state);
+      }
 
-      ctx.fillStyle = "#131926";
+      ctx.restore();
+    }
+
+    drawCardShell(cardW, cardH, accentColor) {
+      const ctx = this.ctx;
+      const cardX = (this.width - cardW) * 0.5;
+      const cardY = (this.height - cardH) * 0.5;
+
+      ctx.save();
+      ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+      ctx.shadowBlur = 32;
+      ctx.fillStyle = "#111827";
       this.roundRect(ctx, cardX, cardY, cardW, cardH, 16);
       ctx.fill();
-      ctx.strokeStyle = isVictory ? "rgba(245, 176, 65, 0.75)" : "rgba(34, 211, 238, 0.5)";
+      ctx.shadowBlur = 0;
+
+      ctx.strokeStyle = accentColor || "rgba(34, 211, 238, 0.55)";
       ctx.lineWidth = 1.8;
       ctx.stroke();
 
-      const cx = width * 0.5;
+      // Subtle inner stage-curtain header sheen
+      const sheen = ctx.createLinearGradient(cardX, cardY, cardX, cardY + 90);
+      sheen.addColorStop(0, "rgba(34, 211, 238, 0.08)");
+      sheen.addColorStop(1, "rgba(17, 24, 39, 0)");
+      ctx.fillStyle = sheen;
+      this.roundRect(ctx, cardX + 2, cardY + 2, cardW - 4, 90, 14);
+      ctx.fill();
+      ctx.restore();
+
+      return { cardX, cardY, cx: this.width * 0.5 };
+    }
+
+    drawMalletCrest(cx, cy, elapsed) {
+      const ctx = this.ctx;
+      const pulse = 1 + 0.06 * Math.sin(elapsed * 3.5);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, 22 * pulse, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(34, 211, 238, 0.12)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(34, 211, 238, 0.5)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Crossed mallet shafts
+      ctx.lineCap = "round";
+      ctx.lineWidth = 3.2;
+      ctx.strokeStyle = "#d4a373";
+      ctx.beginPath();
+      ctx.moveTo(cx - 12, cy + 12);
+      ctx.lineTo(cx + 8, cy - 8);
+      ctx.moveTo(cx + 12, cy + 12);
+      ctx.lineTo(cx - 8, cy - 8);
+      ctx.stroke();
+
+      // Glowing mallet heads
+      ctx.fillStyle = "#fb7185";
+      ctx.beginPath();
+      ctx.arc(cx + 9, cy - 9, 5.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#f5b041";
+      ctx.beginPath();
+      ctx.arc(cx - 9, cy - 9, 5.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    drawMainMenuOverlay(state) {
+      const ctx = this.ctx;
+      const cardW = Math.min(620, this.width - 28);
+      const cardH = Math.min(448, this.height - 28);
+      const { cardY, cx } = this.drawCardShell(cardW, cardH, "rgba(34, 211, 238, 0.55)");
+
+      this.drawMalletCrest(cx, cardY + 46, state.elapsed);
+
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
+      ctx.fillStyle = "#22d3ee";
+      ctx.font = `800 ${this.width < 560 ? 22 : 28}px Inter, Segoe UI, sans-serif`;
+      ctx.fillText("MALLET-PITCH PLANIMETER", cx, cardY + 92, cardW - 36);
 
-      let title = "MALLET-PITCH PLANIMETER";
-      let subtitle = "Percussion Amphitheater Territory Capture";
-      let bodyLines = [];
-      let ctaLabel = "START PERFORMANCE";
-      let ctaAction = "confirm";
-      const sp = state.sessionProgress || { completedLevels: [], highestUnlockedIndex: 0 };
-      const stats = state.sessionStats || { totalPlayTime: 0, totalCapturedCells: 0, hazardHits: 0 };
-
-      if (state.phase === "TITLE") {
-        bodyLines = [
-          "Trace connected planimeter boundaries across the marimba deck.",
-          `Reach the exact Target Territory (${state.level.targetCells} cells on Stage ${state.level.id}) to unlock the next stage.`,
-          "Select an unlocked stage below or press SPACE to start:"
-        ];
-        ctaLabel = `PLAY STAGE ${state.level.id} (SPACE / CLICK)`;
-      } else if (state.phase === "PAUSED") {
-        title = "PERFORMANCE PAUSED";
-        subtitle = `Stage ${state.level.id}: ${state.level.name}`;
-        bodyLines = ["Take a breath between measures.", "Press P, ESC, or click Resume to continue."];
-        ctaLabel = "RESUME (SPACE / P)";
-      } else if (state.phase === "LEVEL_COMPLETE") {
-        title = `LEVEL ${state.level.id} COMPLETED!`;
-        subtitle = `${state.level.name} — Exact Target Reached`;
-        bodyLines = [
-          `Captured: ${state.capturedCount} / ${state.level.targetCells} cells · Score: ${state.score}`,
-          `Session Progress: ${sp.completedLevels.length} / ${MPP.Levels.LEVEL_DEFINITIONS.length} Stages Completed`
-        ];
-        ctaLabel = "NEXT LEVEL →";
-        ctaAction = "nextLevel";
-      } else if (state.phase === "GAME_OVER") {
-        title = "MALLETS SHATTERED";
-        subtitle = `Stage ${state.level.id}: ${state.level.name}`;
-        bodyLines = [
-          `Final Score: ${state.score} · Exact Contracts: ${state.exactMatches}`,
-          "Your planimeter trace took too many acoustic impacts."
-        ];
-        ctaLabel = "RETRY STAGE (SPACE / R)";
-      } else if (state.phase === "VICTORY") {
-        title = "GRAND AMPHITHEATER MASTERED!";
-        subtitle = "ALL FIVE AMPHITHEATERS RESONATED — MASTER PLANIMETRIST!";
-        bodyLines = [
-          "You conquered multi-node networks, reversing tides, and off-beat dampeners."
-        ];
-        ctaLabel = "PLAY AGAIN →";
-        ctaAction = "playAgain";
-      }
-
-      ctx.fillStyle = isVictory ? "#fde68a" : "#22d3ee";
-      ctx.font = `800 ${width < 560 ? 20 : 25}px Inter, Segoe UI, sans-serif`;
-      ctx.fillText(title, cx, cardY + 50);
-
-      ctx.fillStyle = isVictory ? "#22d3ee" : "#f5b041";
-      ctx.font = `600 13px Inter, Segoe UI, sans-serif`;
-      ctx.fillText(subtitle, cx, cardY + 82);
+      ctx.fillStyle = "#f5b041";
+      ctx.font = "700 12px Inter, Segoe UI, sans-serif";
+      ctx.fillText("PERCUSSION AMPHITHEATER TERRITORY ARCADE", cx, cardY + 118, cardW - 36);
 
       ctx.fillStyle = "#cbd5e1";
-      ctx.font = `400 ${width < 560 ? 12 : 13}px Inter, Segoe UI, sans-serif`;
-      bodyLines.forEach((line, idx) => {
-        ctx.fillText(line, cx, cardY + 122 + idx * 24);
+      ctx.font = "400 13px Inter, Segoe UI, sans-serif";
+      ctx.fillText(
+        "Trace connected boundaries across marimba decks to capture exact target areas.",
+        cx,
+        cardY + 150,
+        cardW - 44
+      );
+
+      // Selected stage status pill
+      const sp = state.sessionProgress || { completedLevels: [], highestUnlockedIndex: 0 };
+      const pillW = Math.min(390, cardW - 56);
+      const pillH = 38;
+      const pillY = cardY + 174;
+      ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+      this.roundRect(ctx, cx - pillW * 0.5, pillY, pillW, pillH, 9);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(71, 85, 105, 0.7)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = "#fde68a";
+      ctx.font = "700 12px Inter, Segoe UI, sans-serif";
+      ctx.fillText(
+        `ACTIVE STAGE ${state.level.id}: ${state.level.name.toUpperCase()}  ·  TARGET ${state.level.targetCells} CELLS`,
+        cx,
+        pillY + 13,
+        pillW - 20
+      );
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "600 10.5px Inter, Segoe UI, sans-serif";
+      ctx.fillText(
+        `Campaign Progress: ${sp.completedLevels.length} / ${MPP.Levels.LEVEL_DEFINITIONS.length} Amphitheaters Mastered`,
+        cx,
+        pillY + 28,
+        pillW - 20
+      );
+
+      // Action buttons
+      const mainBtnW = Math.min(360, cardW - 56);
+      const mainBtnH = 46;
+      const playY = cardY + 230;
+      this.drawButton(
+        {
+          x: cx - mainBtnW * 0.5,
+          y: playY,
+          w: mainBtnW,
+          h: mainBtnH,
+          label: `PLAY STAGE ${state.level.id}  (SPACE)`,
+          action: "confirm",
+          variant: "primary",
+          fontSize: 14
+        },
+        state
+      );
+
+      const gap = 12;
+      const halfW = (mainBtnW - gap) * 0.5;
+      const row2Y = playY + mainBtnH + 12;
+      this.drawButton(
+        {
+          x: cx - mainBtnW * 0.5,
+          y: row2Y,
+          w: halfW,
+          h: 42,
+          label: "LEVEL SELECT",
+          action: "openLevelSelect",
+          variant: "secondary"
+        },
+        state
+      );
+      this.drawButton(
+        {
+          x: cx - mainBtnW * 0.5 + halfW + gap,
+          y: row2Y,
+          w: halfW,
+          h: 42,
+          label: "HOW TO PLAY",
+          action: "openInstructions",
+          variant: "secondary"
+        },
+        state
+      );
+
+      const row3Y = row2Y + 54;
+      this.drawButton(
+        {
+          x: cx - mainBtnW * 0.5,
+          y: row3Y,
+          w: mainBtnW,
+          h: 38,
+          label: `SOUND: ${state.muted ? "OFF (MUTE)" : "ON (WEB AUDIO MARIMBA)"}  ·  [M]`,
+          action: "toggleMute",
+          variant: state.muted ? "secondary" : "accent",
+          fontSize: 11.5
+        },
+        state
+      );
+
+      ctx.fillStyle = "#64748b";
+      ctx.font = "600 11px Inter, Segoe UI, sans-serif";
+      ctx.fillText(
+        "WASD / Arrows / Mouse to Move  •  TAB / 1–5 Switch Nodes  •  Z Retract  •  P Pause",
+        cx,
+        cardY + cardH - 20,
+        cardW - 36
+      );
+    }
+
+    drawLevelSelectOverlay(state) {
+      const ctx = this.ctx;
+      const defs = MPP.Levels.LEVEL_DEFINITIONS;
+      const sp = state.sessionProgress || { completedLevels: [], highestUnlockedIndex: 0 };
+      const cardW = Math.min(720, this.width - 28);
+      const cardH = Math.min(470, this.height - 28);
+      const { cardX, cardY, cx } = this.drawCardShell(cardW, cardH, "rgba(34, 211, 238, 0.55)");
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#22d3ee";
+      ctx.font = "800 22px Inter, Segoe UI, sans-serif";
+      ctx.fillText("AMPHITHEATER STAGE SELECT", cx, cardY + 38);
+
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "500 12px Inter, Segoe UI, sans-serif";
+      ctx.fillText("Choose any unlocked percussion amphitheater to begin your performance.", cx, cardY + 62);
+
+      const listX = cardX + 26;
+      const listW = cardW - 52;
+      const startY = cardY + 84;
+      const rowH = Math.min(58, (cardH - 160) / defs.length - 6);
+
+      defs.forEach((def, idx) => {
+        const ry = startY + idx * (rowH + 7);
+        const unlocked = idx <= sp.highestUnlockedIndex;
+        const completed = sp.completedLevels.includes(def.id);
+        const selected = idx === state.levelIndex;
+        const action = unlocked ? `selectLevel:${idx}` : null;
+        const hovered = unlocked && state.hoverButtonAction === action;
+
+        ctx.save();
+        ctx.fillStyle = hovered
+          ? "rgba(34, 211, 238, 0.16)"
+          : selected
+          ? "rgba(34, 211, 238, 0.1)"
+          : unlocked
+          ? "rgba(15, 23, 42, 0.85)"
+          : "rgba(15, 23, 42, 0.45)";
+        this.roundRect(ctx, listX, ry, listW, rowH, 10);
+        ctx.fill();
+        ctx.strokeStyle = hovered
+          ? "#22d3ee"
+          : completed
+          ? "rgba(52, 211, 153, 0.65)"
+          : selected
+          ? "rgba(34, 211, 238, 0.5)"
+          : unlocked
+          ? "#334155"
+          : "#1e293b";
+        ctx.lineWidth = hovered ? 1.8 : 1.2;
+        ctx.stroke();
+
+        // Stage number badge
+        ctx.fillStyle = completed ? "#34d399" : unlocked ? "#22d3ee" : "#475569";
+        ctx.font = "800 12px Inter, Segoe UI, sans-serif";
+        ctx.textAlign = "left";
+        ctx.fillText(`STAGE ${def.id}`, listX + 16, ry + rowH * 0.35);
+
+        ctx.fillStyle = unlocked ? "#f8fafc" : "#64748b";
+        ctx.font = "700 13.5px Inter, Segoe UI, sans-serif";
+        ctx.fillText(def.name, listX + 86, ry + rowH * 0.35, listW - 240);
+
+        // Mechanics tags line
+        const tags = [`${def.cols}×${def.rows} GRID`, `TARGET: ${def.targetCells} CELLS`];
+        const nodes = def.networkConfig ? def.networkConfig.nodeCount : 2;
+        tags.push(`${nodes}-NODE NET`);
+        if (def.tideConfig && def.tideConfig.enabled) tags.push("TIDE CURRENTS");
+        if (def.offBeatDampers && def.offBeatDampers.enabled) tags.push(`OFF-BEAT DAMPERS`);
+
+        ctx.fillStyle = unlocked ? "#94a3b8" : "#475569";
+        ctx.font = "600 10.5px Inter, Segoe UI, sans-serif";
+        ctx.fillText(tags.join("  ·  "), listX + 16, ry + rowH * 0.72, listW - 140);
+
+        // Right status badge
+        ctx.textAlign = "right";
+        ctx.fillStyle = completed ? "#34d399" : unlocked ? "#fde68a" : "#64748b";
+        ctx.font = "800 11.5px Inter, Segoe UI, sans-serif";
+        ctx.fillText(
+          completed ? "✓ COMPLETED" : unlocked ? "PLAY →" : "LOCKED",
+          listX + listW - 16,
+          ry + rowH * 0.5
+        );
+        ctx.restore();
+
+        if (unlocked) {
+          this.hitButtons.push({ x: listX, y: ry, w: listW, h: rowH, action });
+        }
       });
 
-      // Stage selector pills on TITLE & completed stage badges on VICTORY
-      if (state.phase === "TITLE" || state.phase === "VICTORY") {
-        const defs = MPP.Levels.LEVEL_DEFINITIONS;
-        const pillGap = 8;
-        const pillW = Math.min(108, (cardW - 56 - (defs.length - 1) * pillGap) / defs.length);
-        const totalW = defs.length * pillW + (defs.length - 1) * pillGap;
-        const startX = cx - totalW * 0.5;
-        const pillY = state.phase === "VICTORY" ? cardY + 160 : cardY + 206;
-        const pillH = 48;
+      const botY = cardY + cardH - 58;
+      const lsSpan = Math.min(360, cardW - 44);
+      const lsGap = 12;
+      const lsW = (lsSpan - lsGap) * 0.5;
+      const lsLeft = cx - lsSpan * 0.5;
+      this.drawButton(
+        {
+          x: lsLeft,
+          y: botY,
+          w: lsW,
+          h: 40,
+          label: "← MAIN MENU (ESC)",
+          action: "backToMenu",
+          variant: "secondary"
+        },
+        state
+      );
+      this.drawButton(
+        {
+          x: lsLeft + lsW + lsGap,
+          y: botY,
+          w: lsW,
+          h: 40,
+          label: `PLAY STAGE ${state.level.id} →`,
+          action: "startSelectedStage",
+          variant: "primary"
+        },
+        state
+      );
+    }
 
-        defs.forEach((def, idx) => {
-          const unlocked = idx <= sp.highestUnlockedIndex;
-          const completed = sp.completedLevels.includes(def.id);
-          const selected = state.phase === "TITLE" && idx === state.levelIndex;
-          const px = startX + idx * (pillW + pillGap);
+    drawInstructionsOverlay(state) {
+      const ctx = this.ctx;
+      const cardW = Math.min(760, this.width - 28);
+      const cardH = Math.min(485, this.height - 28);
+      const { cardX, cardY, cx } = this.drawCardShell(cardW, cardH, "rgba(34, 211, 238, 0.55)");
 
-          ctx.fillStyle = selected
-            ? "rgba(34, 211, 238, 0.18)"
-            : completed
-            ? "rgba(52, 211, 153, 0.12)"
-            : unlocked
-            ? "rgba(30, 41, 59, 0.9)"
-            : "rgba(15, 23, 42, 0.7)";
-          this.roundRect(ctx, px, pillY, pillW, pillH, 8);
-          ctx.fill();
-          ctx.strokeStyle = selected
-            ? "#22d3ee"
-            : completed
-            ? "#34d399"
-            : unlocked
-            ? "#475569"
-            : "#1e293b";
-          ctx.lineWidth = selected ? 1.8 : 1.1;
-          ctx.stroke();
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#22d3ee";
+      ctx.font = "800 22px Inter, Segoe UI, sans-serif";
+      ctx.fillText("HOW TO PLAY & CONTROLS GUIDE", cx, cardY + 36);
 
-          ctx.fillStyle = unlocked || completed ? "#f8fafc" : "#64748b";
-          ctx.font = "700 10.5px Inter, Segoe UI, sans-serif";
-          ctx.fillText(`STAGE ${def.id}`, px + pillW * 0.5, pillY + 16);
+      const pad = 24;
+      const colGap = 18;
+      const colW = (cardW - pad * 2 - colGap) * 0.5;
+      const panelY = cardY + 62;
+      const panelH = cardH - 134;
 
-          ctx.fillStyle = completed ? "#34d399" : unlocked ? "#94a3b8" : "#475569";
-          ctx.font = "700 9.5px Inter, Segoe UI, sans-serif";
-          ctx.fillText(
-            completed ? `✓ ${def.targetCells} CELLS` : unlocked ? `${def.targetCells} CELLS` : "LOCKED",
-            px + pillW * 0.5,
-            pillY + 33
-          );
+      // Left Panel: Rules & Mechanics
+      ctx.save();
+      ctx.fillStyle = "rgba(15, 23, 42, 0.8)";
+      this.roundRect(ctx, cardX + pad, panelY, colW, panelH, 12);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(51, 65, 85, 0.85)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
 
-          if (state.phase === "TITLE") {
-            this.hitButtons.push({ x: px, y: pillY, w: pillW, h: pillH, action: `selectLevel:${idx}` });
-          }
-        });
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#f5b041";
+      ctx.font = "800 12px Inter, Segoe UI, sans-serif";
+      ctx.fillText("PERFORMANCE RULES", cardX + pad + 16, panelY + 22);
+
+      const rules = [
+        ["1. Trace From Borders", "Start on any amber border or stone edge. Step into open rosewood tiles to draw a glowing cyan path."],
+        ["2. Close & Capture Exact Area", "Return to a border node to seal the polygon. Match the EXACT Target cells — overshooting is rejected!"],
+        ["3. Multi-Node Planimeters", "In Stages 3 & 5, position N1–N5 around territory within link span limits, then press SPACE to seal."],
+        ["4. Tides & Off-Beat Dampers", "Tides boost/slow speed and nudge idle border nodes. Clear violet zones before dampers lock crimson!"]
+      ];
+      let ry = panelY + 46;
+      const lineStep = Math.max(54, (panelH - 54) / rules.length);
+      for (const [heading, desc] of rules) {
+        ctx.fillStyle = "#e2e8f0";
+        ctx.font = "700 11.5px Inter, Segoe UI, sans-serif";
+        ctx.fillText(heading, cardX + pad + 16, ry, colW - 32);
+
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = "400 10.5px Inter, Segoe UI, sans-serif";
+        this.drawWrappedText(desc, cardX + pad + 16, ry + 16, colW - 32, 14);
+        ry += lineStep;
       }
 
-      // Performance Summary panel on VICTORY screen
-      if (state.phase === "VICTORY") {
-        const sumW = cardW - 56;
-        const sumH = 74;
-        const sumX = cx - sumW * 0.5;
-        const sumY = cardY + 230;
-        const secs = Math.round(stats.totalPlayTime || 0);
-        const mm = String(Math.floor(secs / 60)).padStart(2, "0");
-        const ss = String(secs % 60).padStart(2, "0");
+      // Right Panel: Keyboard & Mouse Controls
+      const rightX = cardX + pad + colW + colGap;
+      ctx.fillStyle = "rgba(15, 23, 42, 0.8)";
+      this.roundRect(ctx, rightX, panelY, colW, panelH, 12);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(51, 65, 85, 0.85)";
+      ctx.stroke();
 
-        ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
-        this.roundRect(ctx, sumX, sumY, sumW, sumH, 10);
+      ctx.fillStyle = "#22d3ee";
+      ctx.font = "800 12px Inter, Segoe UI, sans-serif";
+      ctx.fillText("KEYBOARD & MOUSE CONTROLS", rightX + 16, panelY + 22);
+
+      const bindings = [
+        ["WASD / ARROWS", "Move mallet or active node along grid edges"],
+        ["CLICK / DRAG", "Pathfind along grid · Click node to switch"],
+        ["SPACE / ENTER", "Seal multi-node polygon or confirm screens"],
+        ["TAB / 1 – 5", "Cycle or select specific network node"],
+        ["Z / BACKSPACE", "Retract last active trace step cleanly"],
+        ["P / ESC", "Pause game or close menus"],
+        ["R", "Quick-restart current stage"],
+        ["M", "Toggle Web Audio marimba sound ON/OFF"]
+      ];
+      let by = panelY + 46;
+      const bStep = Math.max(30, (panelH - 56) / bindings.length);
+      for (const [keyLabel, actionDesc] of bindings) {
+        ctx.fillStyle = "rgba(30, 41, 59, 0.95)";
+        this.roundRect(ctx, rightX + 16, by - 9, 98, 20, 5);
         ctx.fill();
-        ctx.strokeStyle = "rgba(71, 85, 105, 0.7)";
+        ctx.strokeStyle = "#475569";
         ctx.lineWidth = 1;
         ctx.stroke();
 
-        const metrics = [
-          { label: "FINAL SCORE", val: String(state.score) },
-          { label: "STAGES", val: `${sp.completedLevels.length} / ${MPP.Levels.LEVEL_DEFINITIONS.length}` },
-          { label: "CELLS CAPTURED", val: String(stats.totalCapturedCells || state.capturedCount) },
-          { label: "EXACT CONTRACTS", val: String(state.exactMatches) },
-          { label: "TIME / HITS", val: `${mm}:${ss} · ${stats.hazardHits || 0}` }
-        ];
-        const colW = sumW / metrics.length;
-        metrics.forEach((m, i) => {
-          const mx = sumX + colW * (i + 0.5);
-          ctx.fillStyle = "#94a3b8";
-          ctx.font = "700 9px Inter, Segoe UI, sans-serif";
-          ctx.fillText(m.label, mx, sumY + 24);
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#fde68a";
+        ctx.font = "700 9.5px Inter, Segoe UI, sans-serif";
+        ctx.fillText(keyLabel, rightX + 16 + 49, by + 1, 90);
 
-          ctx.fillStyle = "#fde68a";
-          ctx.font = "800 14px Inter, Segoe UI, sans-serif";
-          ctx.fillText(m.val, mx, sumY + 48);
-        });
-      }
-
-      // CTA Button(s)
-      if (state.phase === "LEVEL_COMPLETE" || state.phase === "VICTORY") {
-        const btnH = 44;
-        const btnY = cardY + cardH - 70;
-        const secW = 152;
-        const priW = Math.min(220, cardW - secW - 60);
-        const gap = 14;
-        const startX = cx - (secW + priW + gap) * 0.5;
-
-        const secLabel = state.phase === "VICTORY" ? "RESTART GAME" : "REPLAY LEVEL";
-        const secAction = state.phase === "VICTORY" ? "restartGame" : "replayLevel";
-
-        ctx.fillStyle = "rgba(30, 41, 59, 0.95)";
-        this.roundRect(ctx, startX, btnY, secW, btnH, 10);
-        ctx.fill();
-        ctx.strokeStyle = "#475569";
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
+        ctx.textAlign = "left";
         ctx.fillStyle = "#cbd5e1";
-        ctx.font = "700 12px Inter, Segoe UI, sans-serif";
-        ctx.fillText(secLabel, startX + secW * 0.5, btnY + btnH * 0.5 + 1);
-        this.hitButtons.push({ x: startX, y: btnY, w: secW, h: btnH, action: secAction });
-
-        const nextX = startX + secW + gap;
-        const btnGrad = ctx.createLinearGradient(nextX, btnY, nextX + priW, btnY);
-        btnGrad.addColorStop(0, "#0891b2");
-        btnGrad.addColorStop(1, "#22d3ee");
-        ctx.fillStyle = btnGrad;
-        this.roundRect(ctx, nextX, btnY, priW, btnH, 10);
-        ctx.fill();
-        ctx.fillStyle = "#082f49";
-        ctx.font = "800 13px Inter, Segoe UI, sans-serif";
-        ctx.fillText(ctaLabel, nextX + priW * 0.5, btnY + btnH * 0.5 + 1);
-        this.hitButtons.push({ x: nextX, y: btnY, w: priW, h: btnH, action: ctaAction });
-      } else {
-        const btnW = Math.min(320, cardW - 48);
-        const btnH = 44;
-        const btnX = cx - btnW * 0.5;
-        const btnY = cardY + cardH - 72;
-
-        const btnGrad = ctx.createLinearGradient(btnX, btnY, btnX + btnW, btnY);
-        btnGrad.addColorStop(0, "#0891b2");
-        btnGrad.addColorStop(1, "#22d3ee");
-
-        ctx.fillStyle = btnGrad;
-        this.roundRect(ctx, btnX, btnY, btnW, btnH, 10);
-        ctx.fill();
-
-        ctx.fillStyle = "#082f49";
-        ctx.font = "800 13px Inter, Segoe UI, sans-serif";
-        ctx.fillText(ctaLabel, cx, btnY + btnH * 0.5 + 1);
-
-        this.hitButtons.push({ x: btnX, y: btnY, w: btnW, h: btnH, action: ctaAction });
+        ctx.font = "500 10.5px Inter, Segoe UI, sans-serif";
+        ctx.fillText(actionDesc, rightX + 124, by + 1, colW - 138);
+        by += bStep;
       }
       ctx.restore();
+
+      const botY = cardY + cardH - 54;
+      const fromGame = state.instructionsReturnPhase === "PLAYING" || state.instructionsReturnPhase === "PAUSED";
+      const totalSpan = Math.min(460, cardW - 44);
+      const bGap = 10;
+      const bW = (totalSpan - bGap * 2) / 3;
+      const bLeft = cx - totalSpan * 0.5;
+      this.drawButton(
+        {
+          x: bLeft,
+          y: botY,
+          w: bW,
+          h: 38,
+          label: fromGame ? "← RESUME" : "← BACK (ESC)",
+          action: "closeInstructions",
+          variant: "secondary"
+        },
+        state
+      );
+      this.drawButton(
+        {
+          x: bLeft + bW + bGap,
+          y: botY,
+          w: bW,
+          h: 38,
+          label: `SOUND: ${state.muted ? "OFF" : "ON"} (M)`,
+          action: "toggleMute",
+          variant: state.muted ? "secondary" : "accent"
+        },
+        state
+      );
+      this.drawButton(
+        {
+          x: bLeft + (bW + bGap) * 2,
+          y: botY,
+          w: bW,
+          h: 38,
+          label: fromGame ? "MAIN MENU" : `PLAY STAGE ${state.level.id}`,
+          action: fromGame ? "backToMenu" : "startSelectedStage",
+          variant: "primary"
+        },
+        state
+      );
+    }
+
+    drawLevelIntroOverlay(state) {
+      const ctx = this.ctx;
+      const lvl = state.level;
+      const cardW = Math.min(580, this.width - 28);
+      const cardH = Math.min(390, this.height - 28);
+      const { cardX, cardY, cx } = this.drawCardShell(cardW, cardH, "rgba(245, 176, 65, 0.6)");
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#f5b041";
+      ctx.font = "800 12px Inter, Segoe UI, sans-serif";
+      ctx.fillText(`STAGE ${lvl.id} OF ${MPP.Levels.LEVEL_DEFINITIONS.length}  ·  STAGE BRIEFING`, cx, cardY + 38);
+
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = `800 ${this.width < 560 ? 20 : 25}px Inter, Segoe UI, sans-serif`;
+      ctx.fillText(lvl.name.toUpperCase(), cx, cardY + 70, cardW - 44);
+
+      ctx.fillStyle = "#22d3ee";
+      ctx.font = "600 12.5px Inter, Segoe UI, sans-serif";
+      ctx.fillText(lvl.subtitle || "Exact Territory Performance", cx, cardY + 98, cardW - 44);
+
+      // Mechanics badges row
+      const nodes = lvl.networkConfig ? lvl.networkConfig.nodeCount : 2;
+      const badges = [
+        { k: "EXACT TARGET", v: `${lvl.targetCells} CELLS`, c: "#fde68a" },
+        { k: "PLANIMETER", v: `${nodes} NODES`, c: "#67e8f9" },
+        { k: "TIDE CURRENT", v: lvl.tideConfig && lvl.tideConfig.enabled ? `${lvl.tideConfig.floodDuration}s CYCLE` : "CALM", c: "#7dd3fc" },
+        { k: "DAMPENERS", v: lvl.offBeatDampers && lvl.offBeatDampers.enabled ? `${lvl.bpm} BPM` : "NONE", c: "#fda4af" }
+      ];
+      const gap = 10;
+      const bw = (cardW - 56 - gap * (badges.length - 1)) / badges.length;
+      const by = cardY + 132;
+      badges.forEach((b, i) => {
+        const bx = cardX + 28 + i * (bw + gap);
+        ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+        this.roundRect(ctx, bx, by, bw, 58, 9);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(71, 85, 105, 0.75)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = "700 9px Inter, Segoe UI, sans-serif";
+        ctx.fillText(b.k, bx + bw * 0.5, by + 19, bw - 8);
+
+        ctx.fillStyle = b.c;
+        ctx.font = "800 13px Inter, Segoe UI, sans-serif";
+        ctx.fillText(b.v, bx + bw * 0.5, by + 40, bw - 8);
+      });
+
+      const tips = [
+        "Trace loops from the outer amber boundary and return cleanly without overshooting 12 cells.",
+        "Tide currents reverse every 6s between FLOOD and EBB — use tailwinds to sweep faster!",
+        "Reposition all 4 nodes (TAB / 1–4 / Click) into a closed shape or trace loops around corners.",
+        "Watch the rhythmic beat bar: purple dampers flash amber before locking crimson off-beat!",
+        "Combine 5-node shaping, reversing tides, and off-beat damper timing to claim 36 exact cells."
+      ];
+      ctx.fillStyle = "#cbd5e1";
+      ctx.font = "500 12.5px Inter, Segoe UI, sans-serif";
+      this.drawWrappedText(tips[state.levelIndex] || tips[0], cx, cardY + 232, cardW - 72, 18);
+
+      const botY = cardY + cardH - 64;
+      const introSpan = Math.min(392, cardW - 44);
+      const introGap = 12;
+      const introSecW = Math.round((introSpan - introGap) * 0.37);
+      const introPriW = introSpan - introGap - introSecW;
+      const introLeft = cx - introSpan * 0.5;
+      this.drawButton(
+        { x: introLeft, y: botY, w: introSecW, h: 42, label: "MAIN MENU", action: "backToMenu", variant: "secondary" },
+        state
+      );
+      this.drawButton(
+        { x: introLeft + introSecW + introGap, y: botY, w: introPriW, h: 42, label: "BEGIN STAGE → (SPACE)", action: "beginStage", variant: "primary" },
+        state
+      );
+    }
+
+    drawPauseOverlay(state) {
+      const ctx = this.ctx;
+      const cardW = Math.min(540, this.width - 28);
+      const cardH = Math.min(390, this.height - 28);
+      const { cardX, cardY, cx } = this.drawCardShell(cardW, cardH, "rgba(34, 211, 238, 0.55)");
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#22d3ee";
+      ctx.font = "800 24px Inter, Segoe UI, sans-serif";
+      ctx.fillText("PERFORMANCE PAUSED", cx, cardY + 42);
+
+      ctx.fillStyle = "#f5b041";
+      ctx.font = "600 12.5px Inter, Segoe UI, sans-serif";
+      ctx.fillText(`Stage ${state.level.id}: ${state.level.name}`, cx, cardY + 70);
+
+      // Current progress box
+      const boxW = cardW - 56;
+      ctx.fillStyle = "rgba(15, 23, 42, 0.82)";
+      this.roundRect(ctx, cardX + 28, cardY + 94, boxW, 66, 10);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(71, 85, 105, 0.7)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      const stats = [
+        ["CAPTURED", `${state.capturedCount} / ${state.level.targetCells}`],
+        ["REMAINING", `${state.remainingCells} CELLS`],
+        ["LIVES", `${state.integrity} / ${state.maxIntegrity}`],
+        ["SCORE", String(state.score)]
+      ];
+      const sw = boxW / stats.length;
+      stats.forEach(([k, v], i) => {
+        const sx = cardX + 28 + sw * (i + 0.5);
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = "700 9px Inter, Segoe UI, sans-serif";
+        ctx.fillText(k, sx, cardY + 115);
+        ctx.fillStyle = "#fde68a";
+        ctx.font = "800 14px Inter, Segoe UI, sans-serif";
+        ctx.fillText(v, sx, cardY + 139);
+      });
+
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "500 11.5px Inter, Segoe UI, sans-serif";
+      ctx.fillText("WASD/Arrows or Click: Move  ·  Space: Capture  ·  Tab/1–5: Node  ·  Z: Retract", cx, cardY + 186, boxW);
+
+      const btnW = Math.min(340, cardW - 56);
+      this.drawButton(
+        { x: cx - btnW * 0.5, y: cardY + 210, w: btnW, h: 44, label: "RESUME PERFORMANCE (SPACE / P)", action: "confirm", variant: "primary" },
+        state
+      );
+
+      const halfW = (btnW - 12) * 0.5;
+      this.drawButton(
+        { x: cx - btnW * 0.5, y: cardY + 266, w: halfW, h: 38, label: `SOUND: ${state.muted ? "OFF" : "ON"} (M)`, action: "toggleMute", variant: state.muted ? "secondary" : "accent" },
+        state
+      );
+      this.drawButton(
+        { x: cx - btnW * 0.5 + halfW + 12, y: cardY + 266, w: halfW, h: 38, label: "CONTROLS GUIDE", action: "openInstructions", variant: "secondary" },
+        state
+      );
+
+      this.drawButton(
+        { x: cx - btnW * 0.5, y: cardY + 316, w: halfW, h: 38, label: "RESTART STAGE", action: "replayLevel", variant: "secondary" },
+        state
+      );
+      this.drawButton(
+        { x: cx - btnW * 0.5 + halfW + 12, y: cardY + 316, w: halfW, h: 38, label: "MAIN MENU", action: "backToMenu", variant: "secondary" },
+        state
+      );
+    }
+
+    drawLevelCompleteOverlay(state) {
+      const ctx = this.ctx;
+      const sp = state.sessionProgress || { completedLevels: [] };
+      const cardW = Math.min(560, this.width - 28);
+      const cardH = Math.min(365, this.height - 28);
+      const { cardX, cardY, cx } = this.drawCardShell(cardW, cardH, "rgba(52, 211, 153, 0.7)");
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#34d399";
+      ctx.font = "800 24px Inter, Segoe UI, sans-serif";
+      ctx.fillText(`STAGE ${state.level.id} COMPLETED!`, cx, cardY + 46);
+
+      ctx.fillStyle = "#fde68a";
+      ctx.font = "600 13px Inter, Segoe UI, sans-serif";
+      ctx.fillText(`${state.level.name} — Exact Target Resonated`, cx, cardY + 76);
+
+      const boxW = cardW - 56;
+      ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+      this.roundRect(ctx, cardX + 28, cardY + 104, boxW, 74, 10);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(52, 211, 153, 0.45)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      const metrics = [
+        ["CAPTURED", `${state.capturedCount} / ${state.level.targetCells}`],
+        ["SCORE", String(state.score)],
+        ["EXACT CONTRACTS", String(state.exactMatches)],
+        ["CAMPAIGN", `${sp.completedLevels.length} / ${MPP.Levels.LEVEL_DEFINITIONS.length}`]
+      ];
+      const cw = boxW / metrics.length;
+      metrics.forEach(([k, v], i) => {
+        const mx = cardX + 28 + cw * (i + 0.5);
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = "700 9px Inter, Segoe UI, sans-serif";
+        ctx.fillText(k, mx, cardY + 127);
+        ctx.fillStyle = "#f8fafc";
+        ctx.font = "800 15px Inter, Segoe UI, sans-serif";
+        ctx.fillText(v, mx, cardY + 153);
+      });
+
+      ctx.fillStyle = "#cbd5e1";
+      ctx.font = "500 12.5px Inter, Segoe UI, sans-serif";
+      ctx.fillText("Next percussion amphitheater unlocked! Press SPACE or click Next Level.", cx, cardY + 216, boxW);
+
+      const btnY = cardY + cardH - 68;
+      const lcSpan = Math.min(448, cardW - 44);
+      const lcGap = 10;
+      const lcSideW = Math.round((lcSpan - lcGap * 2) * 0.28);
+      const lcPriW = lcSpan - lcGap * 2 - lcSideW * 2;
+      const lcLeft = cx - lcSpan * 0.5;
+      this.drawButton({ x: lcLeft, y: btnY, w: lcSideW, h: 42, label: "MAIN MENU", action: "backToMenu", variant: "secondary" }, state);
+      this.drawButton({ x: lcLeft + lcSideW + lcGap, y: btnY, w: lcSideW, h: 42, label: "REPLAY LEVEL", action: "replayLevel", variant: "secondary" }, state);
+      this.drawButton({ x: lcLeft + (lcSideW + lcGap) * 2, y: btnY, w: lcPriW, h: 42, label: "NEXT LEVEL →", action: "nextLevel", variant: "primary" }, state);
+    }
+
+    drawGameOverOverlay(state) {
+      const ctx = this.ctx;
+      const cardW = Math.min(540, this.width - 28);
+      const cardH = Math.min(350, this.height - 28);
+      const { cardX, cardY, cx } = this.drawCardShell(cardW, cardH, "rgba(251, 113, 133, 0.7)");
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#fb7185";
+      ctx.font = "800 25px Inter, Segoe UI, sans-serif";
+      ctx.fillText("MALLETS SHATTERED", cx, cardY + 48);
+
+      ctx.fillStyle = "#f5b041";
+      ctx.font = "600 13px Inter, Segoe UI, sans-serif";
+      ctx.fillText(`Stage ${state.level.id}: ${state.level.name}`, cx, cardY + 78);
+
+      const boxW = cardW - 56;
+      ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+      this.roundRect(ctx, cardX + 28, cardY + 106, boxW, 70, 10);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(251, 113, 133, 0.4)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      const stats = [
+        ["CAPTURED", `${state.capturedCount} / ${state.level.targetCells}`],
+        ["FINAL SCORE", String(state.score)],
+        ["EXACT CONTRACTS", String(state.exactMatches)]
+      ];
+      const cw = boxW / stats.length;
+      stats.forEach(([k, v], i) => {
+        const mx = cardX + 28 + cw * (i + 0.5);
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = "700 9px Inter, Segoe UI, sans-serif";
+        ctx.fillText(k, mx, cardY + 128);
+        ctx.fillStyle = "#ffe4e6";
+        ctx.font = "800 15px Inter, Segoe UI, sans-serif";
+        ctx.fillText(v, mx, cardY + 152);
+      });
+
+      ctx.fillStyle = "#cbd5e1";
+      ctx.font = "400 12.5px Inter, Segoe UI, sans-serif";
+      ctx.fillText("Your planimeter trace absorbed too many acoustic impacts.", cx, cardY + 214, boxW);
+
+      const btnY = cardY + cardH - 68;
+      const goSpan = Math.min(376, cardW - 44);
+      const goGap = 12;
+      const goSecW = Math.round((goSpan - goGap) * 0.4);
+      const goPriW = goSpan - goGap - goSecW;
+      const goLeft = cx - goSpan * 0.5;
+      this.drawButton({ x: goLeft, y: btnY, w: goSecW, h: 42, label: "MAIN MENU", action: "backToMenu", variant: "secondary" }, state);
+      this.drawButton({ x: goLeft + goSecW + goGap, y: btnY, w: goPriW, h: 42, label: "RETRY STAGE (SPACE / R)", action: "confirm", variant: "primary" }, state);
+    }
+
+    drawVictoryOverlay(state) {
+      const ctx = this.ctx;
+      const sp = state.sessionProgress || { completedLevels: [] };
+      const stats = state.sessionStats || { totalPlayTime: 0, totalCapturedCells: 0, hazardHits: 0 };
+      const cardW = Math.min(640, this.width - 28);
+      const cardH = Math.min(450, this.height - 28);
+      const { cardY, cx } = this.drawCardShell(cardW, cardH, "rgba(245, 176, 65, 0.8)");
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#fde68a";
+      ctx.font = `800 ${this.width < 560 ? 20 : 25}px Inter, Segoe UI, sans-serif`;
+      ctx.fillText("GRAND AMPHITHEATER MASTERED!", cx, cardY + 46);
+
+      ctx.fillStyle = "#22d3ee";
+      ctx.font = "700 12.5px Inter, Segoe UI, sans-serif";
+      ctx.fillText("ALL FIVE AMPHITHEATERS RESONATED — MASTER PLANIMETRIST!", cx, cardY + 76, cardW - 36);
+
+      ctx.fillStyle = "#cbd5e1";
+      ctx.font = "400 12.5px Inter, Segoe UI, sans-serif";
+      ctx.fillText(
+        "You conquered multi-node networks, reversing tides, and off-beat dampeners.",
+        cx,
+        cardY + 110,
+        cardW - 44
+      );
+
+      // Stage mastery pills
+      const defs = MPP.Levels.LEVEL_DEFINITIONS;
+      const pillGap = 8;
+      const pillW = Math.min(108, (cardW - 56 - (defs.length - 1) * pillGap) / defs.length);
+      const totalW = defs.length * pillW + (defs.length - 1) * pillGap;
+      const startX = cx - totalW * 0.5;
+      const pillY = cardY + 144;
+      const pillH = 48;
+
+      defs.forEach((def, idx) => {
+        const completed = sp.completedLevels.includes(def.id);
+        const px = startX + idx * (pillW + pillGap);
+        ctx.fillStyle = completed ? "rgba(52, 211, 153, 0.14)" : "rgba(30, 41, 59, 0.8)";
+        this.roundRect(ctx, px, pillY, pillW, pillH, 8);
+        ctx.fill();
+        ctx.strokeStyle = completed ? "#34d399" : "#475569";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        ctx.fillStyle = "#f8fafc";
+        ctx.font = "700 10.5px Inter, Segoe UI, sans-serif";
+        ctx.fillText(`STAGE ${def.id}`, px + pillW * 0.5, pillY + 16);
+        ctx.fillStyle = completed ? "#34d399" : "#94a3b8";
+        ctx.font = "700 9.5px Inter, Segoe UI, sans-serif";
+        ctx.fillText(completed ? `✓ ${def.targetCells} CELLS` : `${def.targetCells} CELLS`, px + pillW * 0.5, pillY + 33);
+      });
+
+      // Performance Summary
+      const sumW = cardW - 56;
+      const sumH = 74;
+      const sumX = cx - sumW * 0.5;
+      const sumY = cardY + 216;
+      const secs = Math.round(stats.totalPlayTime || 0);
+      const mm = String(Math.floor(secs / 60)).padStart(2, "0");
+      const ss = String(secs % 60).padStart(2, "0");
+
+      ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
+      this.roundRect(ctx, sumX, sumY, sumW, sumH, 10);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(71, 85, 105, 0.75)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      const metrics = [
+        { label: "FINAL SCORE", val: String(state.score) },
+        { label: "STAGES", val: `${sp.completedLevels.length} / ${defs.length}` },
+        { label: "CELLS CAPTURED", val: String(stats.totalCapturedCells || state.capturedCount) },
+        { label: "EXACT CONTRACTS", val: String(state.exactMatches) },
+        { label: "TIME / HITS", val: `${mm}:${ss} · ${stats.hazardHits || 0}` }
+      ];
+      const colW = sumW / metrics.length;
+      metrics.forEach((m, i) => {
+        const mx = sumX + colW * (i + 0.5);
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = "700 9px Inter, Segoe UI, sans-serif";
+        ctx.fillText(m.label, mx, sumY + 24, colW - 8);
+        ctx.fillStyle = "#fde68a";
+        ctx.font = "800 14px Inter, Segoe UI, sans-serif";
+        ctx.fillText(m.val, mx, sumY + 48, colW - 8);
+      });
+
+      const btnY = cardY + cardH - 68;
+      const vSpan = Math.min(468, cardW - 44);
+      const vGap = 10;
+      const vMenuW = Math.round((vSpan - vGap * 2) * 0.27);
+      const vResW = Math.round((vSpan - vGap * 2) * 0.33);
+      const vPlayW = vSpan - vGap * 2 - vMenuW - vResW;
+      const vLeft = cx - vSpan * 0.5;
+      this.drawButton({ x: vLeft, y: btnY, w: vMenuW, h: 42, label: "MAIN MENU", action: "backToMenu", variant: "secondary" }, state);
+      this.drawButton({ x: vLeft + vMenuW + vGap, y: btnY, w: vResW, h: 42, label: "RESTART GAME", action: "restartGame", variant: "secondary" }, state);
+      this.drawButton({ x: vLeft + vMenuW + vResW + vGap * 2, y: btnY, w: vPlayW, h: 42, label: "PLAY AGAIN →", action: "playAgain", variant: "primary" }, state);
+    }
+
+    drawWrappedText(text, x, y, maxWidth, lineHeight) {
+      const ctx = this.ctx;
+      const words = String(text).split(/\s+/);
+      let line = "";
+      let curY = y;
+      for (const word of words) {
+        const test = line ? `${line} ${word}` : word;
+        if (ctx.measureText(test).width > maxWidth && line) {
+          ctx.fillText(line, x, curY);
+          line = word;
+          curY += lineHeight;
+        } else {
+          line = test;
+        }
+      }
+      if (line) {
+        ctx.fillText(line, x, curY);
+      }
     }
 
     roundRect(ctx, x, y, w, h, r) {
