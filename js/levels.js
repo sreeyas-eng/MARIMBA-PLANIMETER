@@ -139,35 +139,46 @@
     },
     {
       id: 3,
-      name: "Timpani Resonance",
-      subtitle: "Dodge expanding shock rings across the grand bowl",
+      name: "Multi-Node Network",
+      subtitle: "Advanced Amphitheater · 4-Node Planimeter & Reversing Tides",
       cols: 20,
       rows: 12,
-      bpm: 118,
-      targetCells: 24,
+      bpm: 112,
+      targetCells: 26,
       exactTargets: [6, 8, 12, 16],
-      damperIntervalBeats: 4,
-      pulseIntervalBeats: 8,
+      damperIntervalBeats: 0,
+      pulseIntervalBeats: 0,
       showTutorialHints: false,
+      networkConfig: {
+        nodeCount: 4,
+        initialNodes: [
+          { x: 7, y: 0 },
+          { x: 9, y: 0 },
+          { x: 11, y: 0 },
+          { x: 13, y: 0 }
+        ],
+        connections: [
+          [0, 1],
+          [1, 2],
+          [2, 3]
+        ],
+        defaultActiveIndex: 1,
+        maxSpan: 7
+      },
       tideConfig: {
         enabled: true,
-        floodDuration: 5.0,
-        ebbDuration: 5.0,
+        floodDuration: 6.0,
+        ebbDuration: 6.0,
         floodDir: { dx: 1, dy: 0, label: "FLOOD → EAST" },
         ebbDir: { dx: -1, dy: 0, label: "EBB ← WEST" },
-        driftInterval: 2.0,
-        speedBoostWithCurrent: 1.3,
-        speedAgainstCurrent: 0.75,
+        driftInterval: 2.2,
+        speedBoostWithCurrent: 1.32,
+        speedAgainstCurrent: 0.74,
         warningSeconds: 1.5
       },
-      spawnNode: { x: 10, y: 0 },
-      sweepers: [
-        { x: 5.5, y: 3.5, vx: 3.2, vy: 2.5, radius: 0.32, color: "#fb7185" },
-        { x: 14.5, y: 8.5, vx: -3.1, vy: -2.6, radius: 0.32, color: "#c084fc" }
-      ],
-      pulseEmitters: [
-        { x: 10, y: 6, maxRadius: 6.2, speed: 3.4 }
-      ],
+      spawnNode: { x: 9, y: 0 },
+      sweepers: [],
+      pulseEmitters: [],
       buildGrid() {
         const voidCells = [
           [0, 0], [1, 0], [2, 0], [0, 1], [1, 1], [0, 2],
@@ -180,13 +191,7 @@
           { x: 4, y: 3, w: 1, h: 2 },
           { x: 15, y: 7, w: 1, h: 2 }
         ];
-        const damperCells = [
-          [6, 5], [6, 6],
-          [13, 5], [13, 6],
-          [9, 2], [10, 2],
-          [9, 9], [10, 9]
-        ];
-        return createGrid(this.cols, this.rows, voidRects, voidCells, damperCells);
+        return createGrid(this.cols, this.rows, voidRects, voidCells, []);
       }
     }
   ];
@@ -214,6 +219,15 @@
       damperIntervalBeats: def.damperIntervalBeats,
       pulseIntervalBeats: def.pulseIntervalBeats,
       showTutorialHints: Boolean(def.showTutorialHints),
+      networkConfig: def.networkConfig
+        ? {
+            nodeCount: def.networkConfig.nodeCount,
+            initialNodes: def.networkConfig.initialNodes.map((n) => ({ ...n })),
+            connections: def.networkConfig.connections.map((c) => c.slice()),
+            defaultActiveIndex: def.networkConfig.defaultActiveIndex || 0,
+            maxSpan: def.networkConfig.maxSpan || 7
+          }
+        : null,
       tideConfig: def.tideConfig ? { ...def.tideConfig } : null,
       spawnNode: { x: def.spawnNode.x, y: def.spawnNode.y },
       sweepersConfig: def.sweepers.map((s) => ({ ...s })),

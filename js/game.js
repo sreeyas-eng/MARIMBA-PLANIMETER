@@ -48,7 +48,8 @@
           tiltAngle: -Math.PI * 0.25,
           targetTiltAngle: -Math.PI * 0.25,
           strikePulse: 0,
-          invulnTimer: 0
+          invulnTimer: 0,
+          bufferedDir: null
         },
         sweepers: [],
         pulseRings: [],
@@ -183,15 +184,53 @@
       }
 
       const anchor = MPP.Collision.findAdjacentSafeNode(level.grid, spawn, false);
-      s.network = {
-        anchorNode: { x: anchor.x, y: anchor.y },
-        anchorRenderPos: { x: anchor.x, y: anchor.y },
-        traceState: "INACTIVE",
-        invalidTimer: 0,
-        invalidMessage: "",
-        invalidSegment: null,
-        invalidGhostTrace: []
-      };
+      const nCfg = level.networkConfig;
+      if (nCfg && nCfg.nodeCount > 2) {
+        const nodes = nCfg.initialNodes.map((n) => ({
+          x: n.x,
+          y: n.y,
+          renderX: n.x,
+          renderY: n.y
+        }));
+        const activeIdx = Math.max(0, Math.min(nodes.length - 1, nCfg.defaultActiveIndex || 0));
+        spawn = { x: nodes[activeIdx].x, y: nodes[activeIdx].y };
+        const neighborIdx = activeIdx > 0 ? activeIdx - 1 : 1;
+        s.network = {
+          mode: "MULTI_NODE",
+          nodeCount: nodes.length,
+          nodes,
+          connections: nCfg.connections.map((c) => c.slice()),
+          activeNodeIndex: activeIdx,
+          tracingNodeIndex: null,
+          maxSpan: nCfg.maxSpan || 7,
+          previewEvaluation: null,
+          anchorNode: { x: nodes[neighborIdx].x, y: nodes[neighborIdx].y },
+          anchorRenderPos: { x: nodes[neighborIdx].x, y: nodes[neighborIdx].y },
+          traceState: "INACTIVE",
+          invalidTimer: 0,
+          invalidMessage: "",
+          invalidSegment: null,
+          invalidGhostTrace: []
+        };
+      } else {
+        s.network = {
+          mode: "TWO_NODE",
+          nodeCount: 2,
+          nodes: [],
+          connections: [[0, 1]],
+          activeNodeIndex: 1,
+          tracingNodeIndex: null,
+          maxSpan: 99,
+          previewEvaluation: null,
+          anchorNode: { x: anchor.x, y: anchor.y },
+          anchorRenderPos: { x: anchor.x, y: anchor.y },
+          traceState: "INACTIVE",
+          invalidTimer: 0,
+          invalidMessage: "",
+          invalidSegment: null,
+          invalidGhostTrace: []
+        };
+      }
 
       s.player = {
         gridNode: { x: spawn.x, y: spawn.y },
@@ -205,7 +244,8 @@
         tiltAngle: -Math.PI * 0.25,
         targetTiltAngle: -Math.PI * 0.25,
         strikePulse: 0,
-        invulnTimer: 0
+        invulnTimer: 0,
+        bufferedDir: null
       };
 
       s.sweepers = level.sweepersConfig.map((cfg) => ({ ...cfg }));
@@ -347,12 +387,30 @@
           continue;
         }
 
+        if (act.type === "cycleNode") {
+          if (s.phase === "PLAYING" && s.network.mode === "MULTI_NODE") {
+            const len = s.network.nodes.length;
+            const nextIdx = (s.network.activeNodeIndex + act.dir + len) % len;
+            this.selectNetworkNode(nextIdx);
+          }
+          continue;
+        }
+
+        if (act.type === "selectNode") {
+          if (s.phase === "PLAYING" && s.network.mode === "MULTI_NODE") {
+            this.selectNetworkNode(act.index);
+          }
+          continue;
+        }
+
         if (act.type === "dirTap") {
           if (s.phase === "PLAYING") {
             const vec = MPP.DIR_VECTORS[act.dir];
             s.autoPath = [];
             if (!s.player.moving) {
               this.tryStepPlayer(vec.dx, vec.dy);
+            } else {
+              s.player.bufferedDir = { dx: vec.dx, dy: vec.dy };
             }
           }
           continue;
@@ -371,6 +429,16 @@
           if (s.phase === "PLAYING") {
             const node = this.renderer.screenToGridNode(act.x, act.y);
             if (node) {
+              // In MULTI_NODE mode, clicking directly on another network node selects it
+              if (act.type === "pointerClick" && s.network.mode === "MULTI_NODE" && !s.player.moving) {
+                const hitNodeIdx = s.network.nodes.findIndex(
+                  (n, idx) => idx !== s.network.activeNodeIndex && n.x === node.x && n.y === node.y
+                );
+                if (hitNodeIdx !== -1) {
+                  this.selectNetworkNode(hitNodeIdx);
+                  continue;
+                }
+              }
               this.commandMoveToNode(node);
             }
           }
@@ -448,10 +516,102 @@
         this.loadLevel(0, false);
         this.setPhase("PLAYING");
       } else if (s.phase === "PLAYING") {
+        if (
+          s.network.mode === "MULTI_NODE" &&
+          s.network.previewEvaluation &&
+          s.network.previewEvaluation.valid
+        ) {
+          this.captureMultiNodeNetwork();
+          return;
+        }
         // Mallet resonance ping
         s.player.strikePulse = 1;
         this.audio.playStep(s.player.gridNode.x, s.activeTrace.length > 0);
       }
+    }
+
+    selectNetworkNode(nextIdx) {
+      const s = this.state;
+      const net = s.network;
+      if (net.mode !== "MULTI_NODE" || s.player.moving) {
+        return false;
+      }
+      if (!Number.isInteger(nextIdx) || nextIdx < 0 || nextIdx >= net.nodes.length) {
+        return false;
+      }
+      if (nextIdx === net.activeNodeIndex) {
+        return true;
+      }
+
+      // Sync current active node coordinates before switching
+      const currNode = net.nodes[net.activeNodeIndex];
+      currNode.x = s.player.gridNode.x;
+      currNode.y = s.player.gridNode.y;
+      currNode.renderX = s.player.renderPos.x;
+      currNode.renderY = s.player.renderPos.y;
+
+      net.activeNodeIndex = nextIdx;
+      const target = net.nodes[nextIdx];
+      s.autoPath = [];
+      s.player.gridNode = { x: target.x, y: target.y };
+      s.player.fromNode = { x: target.x, y: target.y };
+      s.player.targetNode = { x: target.x, y: target.y };
+      s.player.renderPos = { x: target.x, y: target.y };
+      s.player.strikePulse = 0.85;
+
+      const adj = nextIdx > 0 ? net.nodes[nextIdx - 1] : net.nodes[1];
+      if (adj) {
+        net.anchorNode = { x: adj.x, y: adj.y };
+      }
+
+      this.refreshMultiNodePreview();
+      this.audio.playStep(target.x, false);
+      return true;
+    }
+
+    refreshMultiNodePreview() {
+      const s = this.state;
+      const net = s.network;
+      if (net.mode !== "MULTI_NODE") {
+        net.previewEvaluation = null;
+        return;
+      }
+      net.previewEvaluation = MPP.Collision.evaluateMultiNodeNetworkBoundary(
+        s.level.grid,
+        net.nodes,
+        s.dampersActive
+      );
+    }
+
+    captureMultiNodeNetwork() {
+      const s = this.state;
+      const net = s.network;
+      const evalRes = MPP.Collision.evaluateMultiNodeNetworkBoundary(
+        s.level.grid,
+        net.nodes,
+        s.dampersActive
+      );
+      if (!evalRes.valid) {
+        this.triggerInvalidTrace(evalRes.reason || "NETWORK NOT CLOSED", s.player.gridNode, null);
+        return false;
+      }
+      const remaining = s.level.targetCells - s.capturedCount;
+      if (evalRes.area > remaining) {
+        this.triggerInvalidTrace(
+          `OVERSHOOT: +${evalRes.area} EXCEEDS ${remaining} LEFT`,
+          s.player.gridNode,
+          null,
+          evalRes.polygon
+        );
+        return false;
+      }
+      this.applyCapture(evalRes.cells, s.player.gridNode);
+      s.activeTrace = [];
+      s.autoPath = [];
+      net.tracingNodeIndex = null;
+      net.traceState = "INACTIVE";
+      this.refreshMultiNodePreview();
+      return true;
     }
 
     updateNetworkState(dt) {
@@ -463,6 +623,21 @@
       net.anchorRenderPos.x += (net.anchorNode.x - net.anchorRenderPos.x) * lerpRate;
       net.anchorRenderPos.y += (net.anchorNode.y - net.anchorRenderPos.y) * lerpRate;
 
+      if (net.mode === "MULTI_NODE") {
+        for (let i = 0; i < net.nodes.length; i++) {
+          const n = net.nodes[i];
+          if (i === net.activeNodeIndex) {
+            n.x = s.player.gridNode.x;
+            n.y = s.player.gridNode.y;
+            n.renderX = s.player.renderPos.x;
+            n.renderY = s.player.renderPos.y;
+          } else {
+            n.renderX += (n.x - n.renderX) * lerpRate;
+            n.renderY += (n.y - n.renderY) * lerpRate;
+          }
+        }
+      }
+
       if (net.invalidTimer > 0) {
         net.invalidTimer = Math.max(0, net.invalidTimer - dt);
         net.traceState = "INVALID";
@@ -470,10 +645,20 @@
           net.invalidSegment = null;
           net.invalidGhostTrace = [];
           net.invalidMessage = "";
-          net.traceState = s.activeTrace.length > 0 ? "ACTIVE" : "INACTIVE";
+          net.traceState =
+            s.activeTrace.length > 0
+              ? "ACTIVE"
+              : net.previewEvaluation && net.previewEvaluation.valid
+              ? "READY"
+              : "INACTIVE";
         }
       } else {
-        net.traceState = s.activeTrace.length > 0 ? "ACTIVE" : "INACTIVE";
+        net.traceState =
+          s.activeTrace.length > 0
+            ? "ACTIVE"
+            : net.previewEvaluation && net.previewEvaluation.valid
+            ? "READY"
+            : "INACTIVE";
       }
     }
 
@@ -536,15 +721,32 @@
         return;
       }
 
+      const nodeTrace =
+        s.network.mode === "MULTI_NODE" && s.network.tracingNodeIndex !== s.network.activeNodeIndex
+          ? []
+          : s.activeTrace;
       const path = MPP.Collision.findNodePath(
         s.level.grid,
         s.player.gridNode,
         node,
-        s.activeTrace,
+        nodeTrace,
         s.dampersActive
       );
+      let validDest = path.length > 0;
+      if (validDest && s.network.mode === "MULTI_NODE") {
+        const stepCheck = MPP.Collision.validateNetworkNodeMove(
+          s.level.grid,
+          s.network.nodes,
+          s.network.connections,
+          s.network.maxSpan,
+          s.network.activeNodeIndex,
+          node,
+          s.dampersActive
+        );
+        validDest = stepCheck.valid;
+      }
       s.previewPath = path;
-      s.previewValid = path.length > 0;
+      s.previewValid = validDest;
     }
 
     commandMoveToNode(targetNode) {
@@ -557,11 +759,15 @@
         this.triggerInvalidTrace("OUTSIDE PLAYABLE GRID", startNode, targetNode);
         return;
       }
+      const nodeTrace =
+        s.network.mode === "MULTI_NODE" && s.network.tracingNodeIndex !== s.network.activeNodeIndex
+          ? []
+          : s.activeTrace;
       const path = MPP.Collision.findNodePath(
         s.level.grid,
         startNode,
         targetNode,
-        s.activeTrace,
+        nodeTrace,
         s.dampersActive
       );
       if (path.length > 0) {
@@ -576,13 +782,23 @@
       if (s.player.moving || s.activeTrace.length === 0) {
         return;
       }
+      if (s.network.mode === "MULTI_NODE" && s.network.tracingNodeIndex !== s.network.activeNodeIndex) {
+        return;
+      }
       s.autoPath = [];
       if (s.activeTrace.length === 1) {
         const origin = s.activeTrace.pop();
         s.player.gridNode = { ...origin };
         s.player.renderPos = { ...origin };
+        s.network.tracingNodeIndex = null;
         s.network.traceState = "INACTIVE";
-        s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(s.level.grid, origin, s.dampersActive);
+        if (s.network.mode === "MULTI_NODE") {
+          s.network.nodes[s.network.activeNodeIndex].x = origin.x;
+          s.network.nodes[s.network.activeNodeIndex].y = origin.y;
+          this.refreshMultiNodePreview();
+        } else {
+          s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(s.level.grid, origin, s.dampersActive);
+        }
         return;
       }
       s.activeTrace.pop();
@@ -590,14 +806,22 @@
       s.player.gridNode = { ...prev };
       s.player.renderPos = { ...prev };
       s.player.strikePulse = 0.8;
+      if (s.network.mode === "MULTI_NODE") {
+        s.network.nodes[s.network.activeNodeIndex].x = prev.x;
+        s.network.nodes[s.network.activeNodeIndex].y = prev.y;
+      }
       if (
         s.activeTrace.length === 1 &&
         MPP.Collision.isSafeBoundaryNode(s.level.grid, prev.x, prev.y, s.dampersActive)
       ) {
         s.activeTrace = [];
+        s.network.tracingNodeIndex = null;
         s.network.traceState = "INACTIVE";
-        s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(s.level.grid, prev, s.dampersActive);
+        if (s.network.mode === "TWO_NODE") {
+          s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(s.level.grid, prev, s.dampersActive);
+        }
       }
+      this.refreshMultiNodePreview();
       this.audio.playStep(prev.x, s.activeTrace.length > 0);
     }
 
@@ -614,8 +838,13 @@
       if (!p.moving) {
         const activeDir = this.input.getActiveDirection();
         if (activeDir) {
+          p.bufferedDir = null;
           s.autoPath = [];
           this.tryStepPlayer(activeDir.dx, activeDir.dy);
+        } else if (p.bufferedDir) {
+          const b = p.bufferedDir;
+          p.bufferedDir = null;
+          this.tryStepPlayer(b.dx, b.dy);
         } else if (s.autoPath.length > 0) {
           const next = s.autoPath.shift();
           const dx = next.x - p.gridNode.x;
@@ -664,8 +893,30 @@
         return false;
       }
 
+      // Multi-node connection rules: prevent node overlap, span overflow, pillar blocking, & arm crossing
+      if (s.network.mode === "MULTI_NODE") {
+        const netCheck = MPP.Collision.validateNetworkNodeMove(
+          grid,
+          s.network.nodes,
+          s.network.connections,
+          s.network.maxSpan,
+          s.network.activeNodeIndex,
+          { x: nx, y: ny },
+          s.dampersActive
+        );
+        if (!netCheck.valid) {
+          this.triggerInvalidTrace(netCheck.reason, p.gridNode, { x: nx, y: ny });
+          return false;
+        }
+      }
+
+      const activeNodeOwnsTrace =
+        s.network.mode !== "MULTI_NODE" ||
+        s.network.tracingNodeIndex === null ||
+        s.network.tracingNodeIndex === s.network.activeNodeIndex;
+
       // Disallow immediate 180-degree reversal or re-tracing an existing active trace edge
-      if (s.activeTrace.length >= 2) {
+      if (activeNodeOwnsTrace && s.activeTrace.length >= 2) {
         const prev = s.activeTrace[s.activeTrace.length - 2];
         if (prev.x === nx && prev.y === ny) {
           this.triggerInvalidTrace("CANNOT BACKTRACK OVER TRACE", p.gridNode, { x: nx, y: ny });
@@ -674,14 +925,6 @@
         if (MPP.Collision.isEdgeInTrace(s.activeTrace, p.gridNode.x, p.gridNode.y, nx, ny)) {
           this.triggerInvalidTrace("CANNOT OVERLAP TRACE", p.gridNode, { x: nx, y: ny });
           return false;
-        }
-      }
-
-      // Prevent crossing into non-closing intermediate nodes of activeTrace
-      if (s.activeTrace.length >= 3) {
-        const tail = s.activeTrace[s.activeTrace.length - 1];
-        if (tail.x === p.gridNode.x && tail.y === p.gridNode.y) {
-          // Allow landing on trace[0..length-3] to close a loop; nothing else overlaps
         }
       }
 
@@ -700,9 +943,12 @@
           return false;
         }
         s.activeTrace.push({ x: p.gridNode.x, y: p.gridNode.y });
-        s.network.anchorNode = { x: p.gridNode.x, y: p.gridNode.y };
+        s.network.tracingNodeIndex = s.network.activeNodeIndex;
+        if (s.network.mode === "TWO_NODE") {
+          s.network.anchorNode = { x: p.gridNode.x, y: p.gridNode.y };
+        }
         s.network.traceState = "ACTIVE";
-      } else if (s.activeTrace.length === 0) {
+      } else if (s.activeTrace.length === 0 && s.network.mode === "TWO_NODE") {
         // Repositioning two-node planimeter along valid boundary
         s.network.anchorNode = { x: p.gridNode.x, y: p.gridNode.y };
       }
@@ -825,8 +1071,24 @@
       if (!MPP.Collision.isSafeBoundaryNode(grid, nx, ny, s.dampersActive)) {
         return false;
       }
+      if (s.network.mode === "MULTI_NODE") {
+        const netCheck = MPP.Collision.validateNetworkNodeMove(
+          grid,
+          s.network.nodes,
+          s.network.connections,
+          s.network.maxSpan,
+          s.network.activeNodeIndex,
+          { x: nx, y: ny },
+          s.dampersActive
+        );
+        if (!netCheck.valid) {
+          return false;
+        }
+      }
 
-      s.network.anchorNode = { x: p.gridNode.x, y: p.gridNode.y };
+      if (s.network.mode === "TWO_NODE") {
+        s.network.anchorNode = { x: p.gridNode.x, y: p.gridNode.y };
+      }
       p.fromNode = { x: p.gridNode.x, y: p.gridNode.y };
       p.targetNode = { x: nx, y: ny };
       p.moveProgress = 0;
@@ -839,7 +1101,20 @@
     onArriveAtNode(node) {
       const s = this.state;
       const grid = s.level.grid;
-      const isTracing = s.activeTrace.length > 0;
+
+      if (s.network.mode === "MULTI_NODE") {
+        const n = s.network.nodes[s.network.activeNodeIndex];
+        n.x = node.x;
+        n.y = node.y;
+        n.renderX = node.x;
+        n.renderY = node.y;
+        this.refreshMultiNodePreview();
+      }
+
+      const activeOwnsTrace =
+        s.network.mode !== "MULTI_NODE" ||
+        s.network.tracingNodeIndex === s.network.activeNodeIndex;
+      const isTracing = activeOwnsTrace && s.activeTrace.length > 0;
 
       this.audio.playStep(node.x, isTracing);
       this.spawnNodeSpark(node.x, node.y, isTracing ? "#22d3ee" : "#f5b041", 4);
@@ -871,17 +1146,25 @@
           this.triggerInvalidTrace(evaluation.reason, node, null, evaluation.polygon);
           s.activeTrace = [];
           s.autoPath = [];
+          s.network.tracingNodeIndex = null;
           if (!isBoundaryTarget) {
             s.player.gridNode = { x: origin.x, y: origin.y };
             s.player.targetNode = { x: origin.x, y: origin.y };
             s.player.renderPos = { x: origin.x, y: origin.y };
           }
           const safeNode = isBoundaryTarget ? node : origin;
-          s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(
-            grid,
-            safeNode,
-            s.dampersActive
-          );
+          if (s.network.mode === "MULTI_NODE") {
+            const activeN = s.network.nodes[s.network.activeNodeIndex];
+            activeN.x = safeNode.x;
+            activeN.y = safeNode.y;
+            this.refreshMultiNodePreview();
+          } else {
+            s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(
+              grid,
+              safeNode,
+              s.dampersActive
+            );
+          }
           return;
         }
 
@@ -895,29 +1178,42 @@
           );
           s.activeTrace = [];
           s.autoPath = [];
+          s.network.tracingNodeIndex = null;
           if (!isBoundaryTarget) {
             s.player.gridNode = { x: origin.x, y: origin.y };
             s.player.targetNode = { x: origin.x, y: origin.y };
             s.player.renderPos = { x: origin.x, y: origin.y };
           }
           const safeNode = isBoundaryTarget ? node : origin;
-          s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(
-            grid,
-            safeNode,
-            s.dampersActive
-          );
+          if (s.network.mode === "MULTI_NODE") {
+            const activeN = s.network.nodes[s.network.activeNodeIndex];
+            activeN.x = safeNode.x;
+            activeN.y = safeNode.y;
+            this.refreshMultiNodePreview();
+          } else {
+            s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(
+              grid,
+              safeNode,
+              s.dampersActive
+            );
+          }
           return;
         }
 
         this.applyCapture(evaluation.cells, node);
         s.activeTrace = [];
         s.autoPath = [];
+        s.network.tracingNodeIndex = null;
         s.network.traceState = "INACTIVE";
-        s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(
-          grid,
-          node,
-          s.dampersActive
-        );
+        if (s.network.mode === "MULTI_NODE") {
+          this.refreshMultiNodePreview();
+        } else {
+          s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(
+            grid,
+            node,
+            s.dampersActive
+          );
+        }
         return;
       }
 

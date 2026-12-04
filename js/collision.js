@@ -740,6 +740,240 @@
     return { x: node.x, y: node.y };
   }
 
+  function pointOnSegment(px, py, ax, ay, bx, by) {
+    const cross = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+    if (cross !== 0) {
+      return false;
+    }
+    return (
+      px >= Math.min(ax, bx) &&
+      px <= Math.max(ax, bx) &&
+      py >= Math.min(ay, by) &&
+      py <= Math.max(ay, by)
+    );
+  }
+
+  function orientation(p, q, r) {
+    const val = (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+    if (val === 0) return 0;
+    return val > 0 ? 1 : 2;
+  }
+
+  function segmentsIntersect(a1, a2, b1, b2) {
+    const o1 = orientation(a1, a2, b1);
+    const o2 = orientation(a1, a2, b2);
+    const o3 = orientation(b1, b2, a1);
+    const o4 = orientation(b1, b2, a2);
+
+    if (o1 !== o2 && o3 !== o4) {
+      return true;
+    }
+    if (o1 === 0 && pointOnSegment(b1.x, b1.y, a1.x, a1.y, a2.x, a2.y)) return true;
+    if (o2 === 0 && pointOnSegment(b2.x, b2.y, a1.x, a1.y, a2.x, a2.y)) return true;
+    if (o3 === 0 && pointOnSegment(a1.x, a1.y, b1.x, b1.y, b2.x, b2.y)) return true;
+    if (o4 === 0 && pointOnSegment(a2.x, a2.y, b1.x, b1.y, b2.x, b2.y)) return true;
+    return false;
+  }
+
+  function isOrthogonalSegmentTraversable(grid, a, b, dampersActive) {
+    if (!a || !b || (a.x !== b.x && a.y !== b.y)) {
+      return false;
+    }
+    if (a.x === b.x && a.y === b.y) {
+      return false;
+    }
+    const dx = Math.sign(b.x - a.x);
+    const dy = Math.sign(b.y - a.y);
+    let cx = a.x;
+    let cy = a.y;
+    while (cx !== b.x || cy !== b.y) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (!isEdgeTraversable(grid, cx, cy, nx, ny, dampersActive)) {
+        return false;
+      }
+      cx = nx;
+      cy = ny;
+    }
+    return true;
+  }
+
+  function isLineClearOfVoid(grid, a, b, dampersActive) {
+    if (a.x === b.x || a.y === b.y) {
+      return isOrthogonalSegmentTraversable(grid, a, b, dampersActive);
+    }
+    const steps = Math.max(8, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) * 6));
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const sx = a.x + (b.x - a.x) * t;
+      const sy = a.y + (b.y - a.y) * t;
+      // Only reject if passing strictly inside a solid cell interior
+      const fx = Math.abs(sx - Math.round(sx));
+      const fy = Math.abs(sy - Math.round(sy));
+      if (fx > 0.08 && fy > 0.08) {
+        const cell = getCellType(grid, Math.floor(sx), Math.floor(sy));
+        if (isCellSolid(cell, dampersActive)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Validate moving network node `nodeIdx` to `nextPos` against grid bounds,
+   * node overlap, connection span limits, pillar clearance, and arm crossings.
+   */
+  function validateNetworkNodeMove(grid, nodes, connections, maxSpan, nodeIdx, nextPos, dampersActive) {
+    if (!isValidPlayableNode(grid, nextPos.x, nextPos.y, dampersActive)) {
+      return { valid: false, reason: "OUTSIDE PLAYABLE GRID" };
+    }
+
+    for (let i = 0; i < nodes.length; i++) {
+      if (i !== nodeIdx && nodes[i].x === nextPos.x && nodes[i].y === nextPos.y) {
+        return { valid: false, reason: "NODE INTERSECTION BLOCKED" };
+      }
+    }
+
+    const spanLimit = maxSpan || 7;
+    const incidentEdges = [];
+    const otherEdges = [];
+
+    for (const [u, v] of connections) {
+      if (u === nodeIdx) {
+        incidentEdges.push([nodeIdx, v]);
+      } else if (v === nodeIdx) {
+        incidentEdges.push([nodeIdx, u]);
+      } else {
+        otherEdges.push([u, v]);
+      }
+    }
+
+    for (const [, adjIdx] of incidentEdges) {
+      const adj = nodes[adjIdx];
+      const manhattan = Math.abs(nextPos.x - adj.x) + Math.abs(nextPos.y - adj.y);
+      if (manhattan < 1) {
+        return { valid: false, reason: "NODE INTERSECTION BLOCKED" };
+      }
+      if (manhattan > spanLimit) {
+        return { valid: false, reason: `MAX LINK SPAN (${spanLimit}) EXCEEDED` };
+      }
+      if (!isLineClearOfVoid(grid, nextPos, adj, dampersActive)) {
+        return { valid: false, reason: "LINK BLOCKED BY PILLAR" };
+      }
+
+      // Prevent non-adjacent nodes from sitting directly on this connection arm
+      for (let k = 0; k < nodes.length; k++) {
+        if (k !== nodeIdx && k !== adjIdx) {
+          const nk = nodes[k];
+          if (pointOnSegment(nk.x, nk.y, nextPos.x, nextPos.y, adj.x, adj.y)) {
+            return { valid: false, reason: "NODE ON CONNECTION ARM" };
+          }
+        }
+      }
+
+      // Prevent crossing or overlapping non-adjacent network connections
+      for (const [p, q] of otherEdges) {
+        if (p === adjIdx || q === adjIdx) {
+          // Shared endpoint: only disallow collinear overlap on same line
+          const other = p === adjIdx ? nodes[q] : nodes[p];
+          if (
+            pointOnSegment(other.x, other.y, nextPos.x, nextPos.y, adj.x, adj.y) ||
+            pointOnSegment(nextPos.x, nextPos.y, adj.x, adj.y, other.x, other.y)
+          ) {
+            return { valid: false, reason: "OVERLAPPING CONNECTIONS" };
+          }
+          continue;
+        }
+        if (segmentsIntersect(nextPos, adj, nodes[p], nodes[q])) {
+          return { valid: false, reason: "CONNECTION CROSSING BLOCKED" };
+        }
+      }
+    }
+
+    return { valid: true, reason: "" };
+  }
+
+  function expandOrthogonalChain(vertices) {
+    if (!Array.isArray(vertices) || vertices.length < 2) {
+      return [];
+    }
+    const expanded = [{ x: vertices[0].x, y: vertices[0].y }];
+    for (let i = 0; i < vertices.length - 1; i++) {
+      const a = vertices[i];
+      const b = vertices[i + 1];
+      if (a.x !== b.x && a.y !== b.y) {
+        return [];
+      }
+      const dx = Math.sign(b.x - a.x);
+      const dy = Math.sign(b.y - a.y);
+      let cx = a.x;
+      let cy = a.y;
+      while (cx !== b.x || cy !== b.y) {
+        cx += dx;
+        cy += dy;
+        expanded.push({ x: cx, y: cy });
+      }
+    }
+    return expanded;
+  }
+
+  /**
+   * Evaluate whether a multi-node network chain forms a valid orthogonal closed boundary
+   * between boundary-anchored endpoints and return its exact enclosed playable cells.
+   */
+  function evaluateMultiNodeNetworkBoundary(grid, nodes, dampersActive) {
+    if (!Array.isArray(nodes) || nodes.length < 3) {
+      return { valid: false, cells: [], area: 0, polygon: [], reason: "NEED 3+ NODES" };
+    }
+
+    const first = nodes[0];
+    const last = nodes[nodes.length - 1];
+    if (
+      !isSafeBoundaryNode(grid, first.x, first.y, dampersActive) ||
+      !isSafeBoundaryNode(grid, last.x, last.y, dampersActive)
+    ) {
+      return { valid: false, cells: [], area: 0, polygon: [], reason: "END NODES NOT ON BOUNDARY" };
+    }
+
+    for (let i = 0; i < nodes.length - 1; i++) {
+      if (!isOrthogonalSegmentTraversable(grid, nodes[i], nodes[i + 1], dampersActive)) {
+        return { valid: false, cells: [], area: 0, polygon: [], reason: "LINKS MUST BE ORTHOGONAL" };
+      }
+    }
+
+    const expanded = expandOrthogonalChain(nodes);
+    if (expanded.length < 3) {
+      return { valid: false, cells: [], area: 0, polygon: [], reason: "ZERO-AREA NETWORK" };
+    }
+
+    // Must actually traverse at least one open-field edge to enclose territory
+    let hasInterior = false;
+    for (let i = 0; i < expanded.length - 1; i++) {
+      if (isEdgeInOpenField(grid, expanded[i].x, expanded[i].y, expanded[i + 1].x, expanded[i + 1].y, dampersActive)) {
+        hasInterior = true;
+        break;
+      }
+    }
+    if (!hasInterior) {
+      return { valid: false, cells: [], area: 0, polygon: expanded, reason: "NO INTERIOR AREA" };
+    }
+
+    const split = solveBoundaryCapture(grid, expanded, dampersActive);
+    const cleanCells = sanitizeCapturedCells(grid, split.capturedCells, dampersActive);
+    if (cleanCells.length === 0) {
+      return { valid: false, cells: [], area: 0, polygon: expanded, reason: "NO ENCLOSED CELLS" };
+    }
+
+    return {
+      valid: true,
+      cells: cleanCells,
+      area: cleanCells.length,
+      polygon: expanded,
+      reason: ""
+    };
+  }
+
   MPP.Collision = {
     getCellType,
     isCellSolid,
@@ -764,6 +998,13 @@
     checkSweeperHitsTrace,
     checkPulseRingHitsTrace,
     findSafeSpawnNode,
-    findAdjacentSafeNode
+    findAdjacentSafeNode,
+    pointOnSegment,
+    segmentsIntersect,
+    isOrthogonalSegmentTraversable,
+    isLineClearOfVoid,
+    validateNetworkNodeMove,
+    expandOrthogonalChain,
+    evaluateMultiNodeNetworkBoundary
   };
 })(window);

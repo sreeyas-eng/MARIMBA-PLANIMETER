@@ -58,7 +58,7 @@
       const hudHeight = compact ? 64 : 76;
       const footerHeight = compact ? 28 : 34;
       const padX = compact ? 14 : 28;
-      const padY = compact ? 10 : 18;
+      const padY = compact ? 10 : 36;
 
       const availW = Math.max(120, this.width - padX * 2);
       const availH = Math.max(120, this.height - hudHeight - footerHeight - padY * 2);
@@ -213,15 +213,20 @@
     }
 
     /**
-     * Render simple visual guidance on Level 1 (Introduction to Planimeter).
+     * Render simple visual guidance on Level 1 & Level 3 Multi-Node Network.
      */
     drawLevel1Hints(state) {
-      if (!state.level || !state.level.showTutorialHints || state.phase !== "PLAYING") {
+      if (state.phase !== "PLAYING" || !state.level) {
+        return;
+      }
+      const isL1 = Boolean(state.level.showTutorialHints);
+      const isMulti = state.network && state.network.mode === "MULTI_NODE";
+      if (!isL1 && !isMulti) {
         return;
       }
       const ctx = this.ctx;
       const { width, layout } = this;
-      const boxW = Math.min(620, width - 32);
+      const boxW = Math.min(680, width - 32);
       const boxH = 26;
       const boxX = (width - boxW) * 0.5;
       const boxY = Math.max(layout.hudHeight + 4, layout.gridY - boxH - 12);
@@ -232,16 +237,35 @@
         "GUIDE: Move along the amber border (WASD/Arrows/Click), then step inside to trace a closed loop!";
       let accent = "#fde68a";
 
-      if (state.network && state.network.traceState === "INVALID") {
-        hintText = `TIP: ${state.network.invalidMessage} — Stay on orthogonal grid edges & avoid overshooting ${state.level.targetCells} cells.`;
-        accent = "#fca5a5";
-      } else if (state.activeTrace.length > 0) {
-        hintText =
-          "GUIDE: Return to your starting anchor or any amber border node to close the loop (Z retracts).";
+      if (isMulti) {
+        const net = state.network;
+        const evalRes = net.previewEvaluation;
+        hintText = `MULTI-NODE (Controlling N${net.activeNodeIndex + 1}): TAB / 1-4 or Click node to switch  •  Align links or trace loops!`;
         accent = "#67e8f9";
-      } else if (state.capturedCount > 0) {
-        hintText = `NICE CAPTURE! Enclose ${state.remainingCells} more cell${state.remainingCells === 1 ? "" : "s"} to complete Level 1.`;
-        accent = "#34d399";
+        if (net.traceState === "INVALID") {
+          hintText = `INVALID: ${net.invalidMessage}`;
+          accent = "#fca5a5";
+        } else if (evalRes && evalRes.valid) {
+          if (evalRes.area > state.remainingCells) {
+            hintText = `NETWORK ENCLOSES ${evalRes.area} CELLS (> ${state.remainingCells} remaining) — Shrink shape before sealing!`;
+            accent = "#fbbf24";
+          } else {
+            hintText = `NETWORK POLYGON READY (+${evalRes.area} cells) — Press SPACE to capture territory!`;
+            accent = "#34d399";
+          }
+        }
+      } else {
+        if (state.network && state.network.traceState === "INVALID") {
+          hintText = `TIP: ${state.network.invalidMessage} — Stay on orthogonal grid edges & avoid overshooting ${state.level.targetCells} cells.`;
+          accent = "#fca5a5";
+        } else if (state.activeTrace.length > 0) {
+          hintText =
+            "GUIDE: Return to your starting anchor or any amber border node to close the loop (Z retracts).";
+          accent = "#67e8f9";
+        } else if (state.capturedCount > 0) {
+          hintText = `NICE CAPTURE! Enclose ${state.remainingCells} more cell${state.remainingCells === 1 ? "" : "s"} to complete Level 1.`;
+          accent = "#34d399";
+        }
       }
 
       ctx.save();
@@ -626,6 +650,11 @@
         return;
       }
 
+      if (net.mode === "MULTI_NODE") {
+        this.drawMultiNodeNetwork(state);
+        return;
+      }
+
       const a = net.anchorRenderPos;
       const b = state.player.renderPos;
       const dx = b.x - a.x;
@@ -665,6 +694,115 @@
       }
     }
 
+    /**
+     * Render Level 3's Multi-Node Planimeter Network: preview territory,
+     * connection arms, boundary alignment indicators, and numbered nodes N1..Nk.
+     */
+    drawMultiNodeNetwork(state) {
+      const ctx = this.ctx;
+      const net = state.network;
+      const nodes = net.nodes;
+      const { gridX, gridY, cellSize } = this.layout;
+      const isInvalid = net.traceState === "INVALID";
+      const isReady = net.previewEvaluation && net.previewEvaluation.valid;
+
+      // 1. Preview highlight on valid enclosed network polygon
+      if (isReady && state.phase === "PLAYING") {
+        const overshoot = net.previewEvaluation.area > state.remainingCells;
+        const pulse = 0.14 + 0.06 * Math.sin(state.elapsed * 5);
+        ctx.save();
+        ctx.fillStyle = overshoot
+          ? `rgba(239, 68, 68, ${pulse + 0.06})`
+          : `rgba(34, 211, 238, ${pulse})`;
+        for (const c of net.previewEvaluation.cells) {
+          ctx.fillRect(
+            gridX + c.x * cellSize + 1,
+            gridY + c.y * cellSize + 1,
+            cellSize - 2,
+            cellSize - 2
+          );
+        }
+        ctx.restore();
+      }
+
+      // 2. Draw all connected edges between network nodes
+      for (const [uIdx, vIdx] of net.connections) {
+        const u = nodes[uIdx];
+        const v = nodes[vIdx];
+        if (!u || !v) continue;
+
+        const isOrthogonal = MPP.Collision.isOrthogonalSegmentTraversable(
+          state.level.grid,
+          { x: u.x, y: u.y },
+          { x: v.x, y: v.y },
+          state.dampersActive
+        );
+
+        if (isInvalid) {
+          this.drawBoundarySegment(u.renderX, u.renderY, v.renderX, v.renderY, {
+            color: "rgba(239, 68, 68, 0.78)",
+            width: 2.8,
+            dash: [5, 4]
+          });
+        } else if (isOrthogonal) {
+          this.drawBoundarySegment(u.renderX, u.renderY, v.renderX, v.renderY, {
+            color: isReady ? "#34d399" : "#22d3ee",
+            width: isReady ? 3.8 : 3,
+            glow: isReady ? "rgba(52, 211, 153, 0.75)" : "rgba(34, 211, 238, 0.5)",
+            glowBlur: 8
+          });
+        } else {
+          this.drawBoundarySegment(u.renderX, u.renderY, v.renderX, v.renderY, {
+            color: "rgba(245, 176, 65, 0.78)",
+            width: 2.4,
+            dash: [6, 5]
+          });
+        }
+      }
+
+      // 3. Draw every planimeter node with active highlight & N1..Nk badge
+      const rNode = Math.max(5, cellSize * 0.17);
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        const p = this.gridToScreen(n.renderX, n.renderY);
+        const isSelected = i === net.activeNodeIndex;
+        const onBoundary = MPP.Collision.isSafeBoundaryNode(
+          state.level.grid,
+          n.x,
+          n.y,
+          state.dampersActive
+        );
+
+        if (!isSelected) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, rNode * 1.15, 0, Math.PI * 2);
+          ctx.fillStyle = onBoundary ? "#f5b041" : "#0e7490";
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = onBoundary ? "#fef3c7" : "#67e8f9";
+          ctx.stroke();
+
+          ctx.fillStyle = "#090c12";
+          ctx.font = `800 ${Math.max(9, Math.floor(cellSize * 0.24))}px Inter, Segoe UI, sans-serif`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(`N${i + 1}`, p.x, p.y + 0.5);
+          ctx.restore();
+        } else {
+          // Subtle active selection ring around the mallet-controlled node
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, rNode * 1.85, 0, Math.PI * 2);
+          ctx.strokeStyle = "rgba(34, 211, 238, 0.65)";
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([4, 3]);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
     drawActiveTrace(state) {
       const trace = state.activeTrace;
       if (!trace || trace.length === 0) {
@@ -685,17 +823,23 @@
         });
       }
 
-      // Connect last committed trace node to interpolated mallet position
+      // Connect last committed trace node to the tracing node's interpolated position
       const tail = trace[trace.length - 1];
+      const net = state.network;
+      const tipPos =
+        net && net.mode === "MULTI_NODE" && net.tracingNodeIndex !== null && net.nodes[net.tracingNodeIndex]
+          ? { x: net.nodes[net.tracingNodeIndex].renderX, y: net.nodes[net.tracingNodeIndex].renderY }
+          : state.player.renderPos;
+
       if (
-        Math.abs(tail.x - state.player.renderPos.x) > 0.01 ||
-        Math.abs(tail.y - state.player.renderPos.y) > 0.01
+        Math.abs(tail.x - tipPos.x) > 0.01 ||
+        Math.abs(tail.y - tipPos.y) > 0.01
       ) {
         this.drawBoundarySegment(
           tail.x,
           tail.y,
-          state.player.renderPos.x,
-          state.player.renderPos.y,
+          tipPos.x,
+          tipPos.y,
           {
             color: isInvalid ? "#fca5a5" : "#67e8f9",
             width: 3.5,
@@ -1038,16 +1182,20 @@
         ctx.fill();
       }
 
-      // Tracing Status Badge
-      const traceState = state.network ? state.network.traceState : "INACTIVE";
-      const badgeW = compact ? 76 : 116;
-      const badgeX = centerX + barW * 0.5 + (compact ? 48 : 78);
+      // Tracing / Network Status Badge + Node Count
+      const net = state.network || { traceState: "INACTIVE", nodeCount: 2, activeNodeIndex: 1, mode: "TWO_NODE" };
+      const traceState = net.traceState || "INACTIVE";
+      const nodeCount = net.nodeCount || 2;
+      const badgeW = compact ? 76 : net.mode === "MULTI_NODE" ? 132 : 116;
+      const badgeX = centerX + barW * 0.5 + (compact ? 48 : 84);
       const badgeH = 42;
       const badgeY = midY - badgeH * 0.5;
 
       const statusPalette =
         traceState === "INVALID"
           ? { bg: "rgba(239, 68, 68, 0.22)", border: "#ef4444", text: "#fca5a5" }
+          : traceState === "READY"
+          ? { bg: "rgba(52, 211, 153, 0.18)", border: "#34d399", text: "#6ee7b7" }
           : traceState === "ACTIVE"
           ? { bg: "rgba(34, 211, 238, 0.16)", border: "#22d3ee", text: "#67e8f9" }
           : { bg: "rgba(245, 176, 65, 0.14)", border: "rgba(245, 176, 65, 0.65)", text: "#fde68a" };
@@ -1061,10 +1209,18 @@
 
       ctx.fillStyle = "#94a3b8";
       ctx.font = `700 ${compact ? 8 : 9}px Inter, Segoe UI, sans-serif`;
-      ctx.fillText(compact ? "TRACE" : "TRACING STATUS", badgeX, badgeY + 13);
+      ctx.fillText(
+        compact
+          ? `NET ${nodeCount}N`
+          : net.mode === "MULTI_NODE"
+          ? `NODES: ${nodeCount} (N${net.activeNodeIndex + 1})`
+          : `NETWORK (${nodeCount} NODES)`,
+        badgeX,
+        badgeY + 13
+      );
 
       ctx.fillStyle = statusPalette.text;
-      ctx.font = `800 ${compact ? 11 : 14}px Inter, Segoe UI, sans-serif`;
+      ctx.font = `800 ${compact ? 11 : 13.5}px Inter, Segoe UI, sans-serif`;
       ctx.fillText(traceState, badgeX, badgeY + 29);
 
       // 3. Score, Integrity, Beat & Action Buttons (right)
@@ -1214,6 +1370,9 @@
       if (state.network && state.network.traceState === "INVALID") {
         msg = `TRACE: INVALID — ${state.network.invalidMessage || "Move rejected"}`;
         ctx.fillStyle = "#fca5a5";
+      } else if (state.network && state.network.traceState === "READY" && state.network.previewEvaluation) {
+        msg = `NETWORK READY (+${state.network.previewEvaluation.area} cells) — Press SPACE to capture enclosed territory!`;
+        ctx.fillStyle = "#6ee7b7";
       } else if (state.activeTrace.length > 0) {
         msg = `TRACE: ACTIVE (${state.activeTrace.length} nodes) — Return to starting node or boundary to close loop`;
         ctx.fillStyle = "#67e8f9";
