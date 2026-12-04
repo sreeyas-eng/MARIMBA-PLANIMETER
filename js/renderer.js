@@ -1,0 +1,1059 @@
+(function (global) {
+  "use strict";
+
+  const MPP = (global.MPP = global.MPP || {});
+
+  class Renderer {
+    constructor(canvas) {
+      this.canvas = canvas;
+      this.ctx = canvas.getContext("2d");
+      this.width = 960;
+      this.height = 640;
+      this.dpr = 1;
+
+      this.layout = {
+        hudHeight: 74,
+        footerHeight: 34,
+        paddingX: 24,
+        paddingY: 16,
+        cellSize: 40,
+        gridX: 40,
+        gridY: 90,
+        gridW: 640,
+        gridH: 400,
+        cols: 16,
+        rows: 10
+      };
+
+      // Interactive UI hitboxes populated during drawHUD / drawOverlay
+      this.hitButtons = [];
+    }
+
+    resize(cols, rows) {
+      const parent = this.canvas.parentElement;
+      const rect = parent
+        ? parent.getBoundingClientRect()
+        : this.canvas.getBoundingClientRect();
+
+      const cssW = Math.max(320, Math.floor(rect.width || 960));
+      const cssH = Math.max(300, Math.floor(rect.height || 640));
+      const dpr = Math.min(global.devicePixelRatio || 1, 2);
+
+      this.width = cssW;
+      this.height = cssH;
+      this.dpr = dpr;
+
+      this.canvas.width = Math.round(cssW * dpr);
+      this.canvas.height = Math.round(cssH * dpr);
+      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      this.computeLayout(cols || this.layout.cols, rows || this.layout.rows);
+    }
+
+    computeLayout(cols, rows) {
+      this.layout.cols = cols;
+      this.layout.rows = rows;
+
+      const compact = this.width < 680 || this.height < 480;
+      const hudHeight = compact ? 64 : 76;
+      const footerHeight = compact ? 28 : 34;
+      const padX = compact ? 14 : 28;
+      const padY = compact ? 10 : 18;
+
+      const availW = Math.max(120, this.width - padX * 2);
+      const availH = Math.max(120, this.height - hudHeight - footerHeight - padY * 2);
+
+      const rawCell = Math.floor(Math.min(availW / cols, availH / rows));
+      const cellSize = Math.max(14, Math.min(58, rawCell));
+
+      const gridW = cellSize * cols;
+      const gridH = cellSize * rows;
+      const gridX = Math.floor((this.width - gridW) * 0.5);
+      const gridY = Math.floor(hudHeight + (this.height - hudHeight - footerHeight - gridH) * 0.5);
+
+      this.layout = {
+        hudHeight,
+        footerHeight,
+        paddingX: padX,
+        paddingY: padY,
+        cellSize,
+        gridX,
+        gridY,
+        gridW,
+        gridH,
+        cols,
+        rows
+      };
+    }
+
+    gridToScreen(nx, ny) {
+      return {
+        x: this.layout.gridX + nx * this.layout.cellSize,
+        y: this.layout.gridY + ny * this.layout.cellSize
+      };
+    }
+
+    screenToGridNode(px, py) {
+      const { gridX, gridY, gridW, gridH, cellSize, cols, rows } = this.layout;
+      const margin = cellSize * 0.75;
+      if (
+        px < gridX - margin ||
+        px > gridX + gridW + margin ||
+        py < gridY - margin ||
+        py > gridY + gridH + margin
+      ) {
+        return null;
+      }
+      const nx = Math.max(0, Math.min(cols, Math.round((px - gridX) / cellSize)));
+      const ny = Math.max(0, Math.min(rows, Math.round((py - gridY) / cellSize)));
+      return { x: nx, y: ny };
+    }
+
+    findHitButton(px, py) {
+      for (let i = this.hitButtons.length - 1; i >= 0; i--) {
+        const b = this.hitButtons[i];
+        if (px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) {
+          return b;
+        }
+      }
+      return null;
+    }
+
+    /**
+     * Draw main frame in clean layered order.
+     */
+    render(state) {
+      const ctx = this.ctx;
+      this.hitButtons = [];
+
+      ctx.save();
+      if (state.shakeTime > 0) {
+        const mag = state.shakeIntensity * (state.shakeTime / 0.28);
+        const sx = (Math.random() - 0.5) * 2 * mag;
+        const sy = (Math.random() - 0.5) * 2 * mag;
+        ctx.translate(sx, sy);
+      }
+
+      this.drawAmphitheaterBackdrop(state);
+      this.drawStageFrame(state);
+      this.drawGrid(state);
+      this.drawCapturedPerimeter(state);
+      this.drawPreviewPath(state);
+      this.drawActiveTrace(state);
+      this.drawHazards(state);
+      this.drawMalletPlayer(state);
+      this.drawParticles(state);
+      this.drawFloatingTexts(state);
+      ctx.restore();
+
+      this.drawHUD(state);
+      this.drawFooter(state);
+
+      if (state.phase !== "PLAYING") {
+        this.drawOverlay(state);
+      }
+    }
+
+    drawAmphitheaterBackdrop(state) {
+      const ctx = this.ctx;
+      const { width, height, layout } = this;
+
+      const grad = ctx.createRadialGradient(
+        width * 0.5,
+        layout.gridY + layout.gridH * 0.45,
+        20,
+        width * 0.5,
+        height * 0.55,
+        Math.max(width, height) * 0.78
+      );
+      grad.addColorStop(0, "#192132");
+      grad.addColorStop(0.55, "#111622");
+      grad.addColorStop(1, "#090c12");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, width, height);
+
+      // Concentric amphitheater acoustic tiers radiating around the stage
+      const cx = layout.gridX + layout.gridW * 0.5;
+      const cy = layout.gridY + layout.gridH * 0.5;
+      const baseR = Math.max(layout.gridW, layout.gridH) * 0.48;
+      const beatPulse = Math.max(0, 1 - state.beatProgress * 2.2) * 0.035;
+
+      ctx.save();
+      for (let i = 1; i <= 5; i++) {
+        const r = baseR + i * 42;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, Math.PI * 0.88, Math.PI * 2.12);
+        ctx.strokeStyle =
+          i % 2 === 0
+            ? `rgba(34, 211, 238, ${0.05 + beatPulse})`
+            : `rgba(245, 176, 65, ${0.045 + beatPulse})`;
+        ctx.lineWidth = i === 1 ? 2 : 1;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    drawStageFrame(state) {
+      const ctx = this.ctx;
+      const { gridX, gridY, gridW, gridH } = this.layout;
+      const pad = 10;
+
+      ctx.save();
+      ctx.fillStyle = "#0d121c";
+      this.roundRect(ctx, gridX - pad, gridY - pad, gridW + pad * 2, gridH + pad * 2, 12);
+      ctx.fill();
+
+      const borderAlpha = state.exactFlashTimer > 0 ? 0.85 : 0.42;
+      ctx.strokeStyle =
+        state.exactFlashTimer > 0
+          ? `rgba(245, 176, 65, ${borderAlpha})`
+          : `rgba(100, 116, 139, ${borderAlpha})`;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    /**
+     * Reusable primitive: Draw a single grid cell with clear visual distinction
+     * between playable marimba bars, captured brass territory, dampers, and non-playable stone.
+     */
+    drawGridCell(cx, cy, cellType, state) {
+      const ctx = this.ctx;
+      const { gridX, gridY, cellSize } = this.layout;
+      const CT = MPP.Levels.CELL_TYPE;
+      const x = gridX + cx * cellSize;
+      const y = gridY + cy * cellSize;
+      const inset = Math.max(1, Math.floor(cellSize * 0.045));
+
+      if (cellType === CT.VOID) {
+        // Non-playable acoustic basalt / stage rim
+        ctx.fillStyle = "#121722";
+        ctx.fillRect(x, y, cellSize, cellSize);
+
+        ctx.fillStyle = "#19202e";
+        ctx.fillRect(x + inset, y + inset, cellSize - inset * 2, cellSize - inset * 2);
+
+        // Subtle recessed diagonal architectural motif
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.08)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x + inset + 3, y + cellSize - inset - 3);
+        ctx.lineTo(x + cellSize - inset - 3, y + inset + 3);
+        ctx.stroke();
+        return;
+      }
+
+      if (cellType === CT.CAPTURED) {
+        // Captured resonant brass territory
+        const shimmer = 0.05 * Math.sin(state.elapsed * 3.2 + (cx + cy) * 0.5);
+        ctx.fillStyle = `rgba(245, 176, 65, ${0.24 + shimmer})`;
+        ctx.fillRect(x, y, cellSize, cellSize);
+
+        ctx.fillStyle = "rgba(251, 191, 36, 0.14)";
+        ctx.fillRect(x + inset, y + inset, cellSize - inset * 2, cellSize - inset * 2);
+
+        ctx.strokeStyle = "rgba(245, 176, 65, 0.45)";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x + 0.5, y + 0.5, cellSize - 1, cellSize - 1);
+
+        // Harmonic center pip
+        ctx.fillStyle = "rgba(253, 230, 138, 0.65)";
+        ctx.beginPath();
+        ctx.arc(x + cellSize * 0.5, y + cellSize * 0.5, Math.max(1.5, cellSize * 0.065), 0, Math.PI * 2);
+        ctx.fill();
+        return;
+      }
+
+      if (cellType === CT.DAMPER) {
+        const locked = state.dampersActive;
+        const warning = state.damperWarning;
+
+        ctx.fillStyle = locked ? "#2d1527" : "#1f2738";
+        ctx.fillRect(x, y, cellSize, cellSize);
+
+        ctx.fillStyle = locked
+          ? "rgba(225, 29, 72, 0.34)"
+          : warning
+          ? "rgba(244, 114, 182, 0.22)"
+          : "rgba(168, 85, 247, 0.14)";
+        ctx.fillRect(x + inset, y + inset, cellSize - inset * 2, cellSize - inset * 2);
+
+        ctx.strokeStyle = locked
+          ? "#fb7185"
+          : warning
+          ? "#f472b6"
+          : "rgba(192, 132, 252, 0.6)";
+        ctx.lineWidth = locked ? 1.5 : 1;
+        ctx.strokeRect(x + inset + 0.5, y + inset + 0.5, cellSize - inset * 2 - 1, cellSize - inset * 2 - 1);
+
+        // Damper acoustic symbol
+        ctx.strokeStyle = locked ? "rgba(255, 228, 230, 0.7)" : "rgba(216, 180, 254, 0.55)";
+        ctx.lineWidth = 1.4;
+        const pad = cellSize * 0.28;
+        ctx.beginPath();
+        if (locked) {
+          ctx.moveTo(x + pad, y + pad);
+          ctx.lineTo(x + cellSize - pad, y + cellSize - pad);
+          ctx.moveTo(x + cellSize - pad, y + pad);
+          ctx.lineTo(x + pad, y + cellSize - pad);
+        } else {
+          ctx.arc(x + cellSize * 0.5, y + cellSize * 0.5, cellSize * 0.16, 0, Math.PI * 2);
+        }
+        ctx.stroke();
+        return;
+      }
+
+      // CELL_PLAYABLE: Warm rosewood marimba resonator bar
+      const checker = (cx + cy) % 2 === 0;
+      const colShade = (cx / Math.max(1, state.level.cols)) * 8;
+      ctx.fillStyle = checker
+        ? `rgb(${33 + colShade}, 41, 57)`
+        : `rgb(${38 + colShade}, 47, 65)`;
+      ctx.fillRect(x, y, cellSize, cellSize);
+
+      // Inner bar highlight
+      ctx.fillStyle = "rgba(255, 255, 255, 0.025)";
+      ctx.fillRect(x + inset, y + inset, cellSize - inset * 2, Math.max(2, cellSize * 0.18));
+
+      // Grid line
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 0.5, y + 0.5, cellSize - 1, cellSize - 1);
+
+      // Subtle marimba resonator dot
+      ctx.fillStyle = "rgba(148, 163, 184, 0.18)";
+      ctx.beginPath();
+      ctx.arc(x + cellSize * 0.5, y + cellSize * 0.5, Math.max(1.2, cellSize * 0.048), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    drawGrid(state) {
+      const { grid, cols, rows } = state.level;
+      for (let y = 0; y < rows; y++) {
+        for (let x = 0; x < cols; x++) {
+          this.drawGridCell(x, y, grid[y][x], state);
+        }
+      }
+
+      // Subtle grid intersection anchor dots
+      const ctx = this.ctx;
+      const { cellSize } = this.layout;
+      const dotR = Math.max(1.1, cellSize * 0.045);
+      ctx.fillStyle = "rgba(148, 163, 184, 0.22)";
+      for (let ny = 0; ny <= rows; ny++) {
+        for (let nx = 0; nx <= cols; nx++) {
+          if (MPP.Collision.isSafeBoundaryNode(grid, nx, ny, state.dampersActive)) {
+            const p = this.gridToScreen(nx, ny);
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, dotR, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      }
+    }
+
+    /**
+     * Reusable primitive: Draw a boundary segment between two grid nodes.
+     */
+    drawBoundarySegment(x1, y1, x2, y2, options) {
+      const ctx = this.ctx;
+      const p1 = this.gridToScreen(x1, y1);
+      const p2 = this.gridToScreen(x2, y2);
+      const opts = options || {};
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.strokeStyle = opts.color || "#22d3ee";
+      ctx.lineWidth = opts.width || 3;
+      ctx.lineCap = "round";
+      if (opts.dash) {
+        ctx.setLineDash(opts.dash);
+      }
+      if (opts.glow) {
+        ctx.shadowColor = opts.glow;
+        ctx.shadowBlur = opts.glowBlur || 10;
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    /**
+     * Reusable primitive: Draw a planimeter node at grid intersection (nx, ny).
+     */
+    drawPlanimeterNode(nx, ny, variant, pulsePhase) {
+      const ctx = this.ctx;
+      const p = this.gridToScreen(nx, ny);
+      const rBase = Math.max(3, this.layout.cellSize * 0.11);
+
+      ctx.save();
+      if (variant === "trace") {
+        const pulse = 1 + 0.15 * Math.sin((pulsePhase || 0) * 6);
+        ctx.fillStyle = "#0e7490";
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, rBase * 1.35 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "#67e8f9";
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, rBase * 0.72, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (variant === "anchor") {
+        ctx.fillStyle = "#f5b041";
+        ctx.strokeStyle = "#fef3c7";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, rBase * 1.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (variant === "hover") {
+        ctx.strokeStyle = "rgba(34, 211, 238, 0.85)";
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, rBase * 1.7, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    drawCapturedPerimeter(state) {
+      const { grid, cols, rows } = state.level;
+      const CT = MPP.Levels.CELL_TYPE;
+
+      // Draw crisp border edges between playable and void/captured regions
+      for (let ny = 0; ny <= rows; ny++) {
+        for (let nx = 0; nx < cols; nx++) {
+          const top = MPP.Collision.getCellType(grid, nx, ny - 1);
+          const bot = MPP.Collision.getCellType(grid, nx, ny);
+          const topCaptured = top === CT.CAPTURED;
+          const botCaptured = bot === CT.CAPTURED;
+          const topVoid = top === CT.VOID;
+          const botVoid = bot === CT.VOID;
+
+          if (topCaptured !== botCaptured) {
+            this.drawBoundarySegment(nx, ny, nx + 1, ny, {
+              color: "#f5b041",
+              width: 2.5,
+              glow: "rgba(245, 176, 65, 0.45)",
+              glowBlur: 6
+            });
+          } else if (topVoid !== botVoid && !topCaptured && !botCaptured) {
+            this.drawBoundarySegment(nx, ny, nx + 1, ny, {
+              color: "#475569",
+              width: 2
+            });
+          }
+        }
+      }
+
+      for (let ny = 0; ny < rows; ny++) {
+        for (let nx = 0; nx <= cols; nx++) {
+          const left = MPP.Collision.getCellType(grid, nx - 1, ny);
+          const right = MPP.Collision.getCellType(grid, nx, ny);
+          const leftCaptured = left === CT.CAPTURED;
+          const rightCaptured = right === CT.CAPTURED;
+          const leftVoid = left === CT.VOID;
+          const rightVoid = right === CT.VOID;
+
+          if (leftCaptured !== rightCaptured) {
+            this.drawBoundarySegment(nx, ny, nx, ny + 1, {
+              color: "#f5b041",
+              width: 2.5,
+              glow: "rgba(245, 176, 65, 0.45)",
+              glowBlur: 6
+            });
+          } else if (leftVoid !== rightVoid && !leftCaptured && !rightCaptured) {
+            this.drawBoundarySegment(nx, ny, nx, ny + 1, {
+              color: "#475569",
+              width: 2
+            });
+          }
+        }
+      }
+    }
+
+    drawPreviewPath(state) {
+      if (state.phase !== "PLAYING" || !state.hoverNode) {
+        return;
+      }
+
+      this.drawPlanimeterNode(state.hoverNode.x, state.hoverNode.y, "hover", state.elapsed);
+
+      if (state.previewPath && state.previewPath.length > 0) {
+        let prev = state.player.gridNode;
+        for (const next of state.previewPath) {
+          this.drawBoundarySegment(prev.x, prev.y, next.x, next.y, {
+            color: "rgba(34, 211, 238, 0.35)",
+            width: 2,
+            dash: [4, 5]
+          });
+          prev = next;
+        }
+      }
+    }
+
+    drawActiveTrace(state) {
+      const trace = state.activeTrace;
+      if (!trace || trace.length === 0) {
+        return;
+      }
+
+      // Draw segments connecting planimeter nodes
+      for (let i = 0; i < trace.length - 1; i++) {
+        this.drawBoundarySegment(trace[i].x, trace[i].y, trace[i + 1].x, trace[i + 1].y, {
+          color: "#22d3ee",
+          width: 3.5,
+          glow: "rgba(34, 211, 238, 0.75)",
+          glowBlur: 10
+        });
+      }
+
+      // Connect last committed trace node to interpolated mallet position
+      const tail = trace[trace.length - 1];
+      if (
+        Math.abs(tail.x - state.player.renderPos.x) > 0.01 ||
+        Math.abs(tail.y - state.player.renderPos.y) > 0.01
+      ) {
+        this.drawBoundarySegment(
+          tail.x,
+          tail.y,
+          state.player.renderPos.x,
+          state.player.renderPos.y,
+          {
+            color: "#67e8f9",
+            width: 3.5,
+            glow: "rgba(34, 211, 238, 0.7)",
+            glowBlur: 10
+          }
+        );
+      }
+
+      // Draw anchor node + connected trace nodes
+      this.drawPlanimeterNode(trace[0].x, trace[0].y, "anchor", state.elapsed);
+      for (let i = 1; i < trace.length; i++) {
+        this.drawPlanimeterNode(trace[i].x, trace[i].y, "trace", state.elapsed + i * 0.2);
+      }
+    }
+
+    drawHazards(state) {
+      const ctx = this.ctx;
+      const { cellSize } = this.layout;
+
+      // Expanding acoustic shock rings
+      for (const ring of state.pulseRings) {
+        const center = this.gridToScreen(ring.x, ring.y);
+        const radiusPx = ring.radius * cellSize;
+        const alpha = Math.max(0, 1 - ring.radius / ring.maxRadius);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(center.x, center.y, radiusPx, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(244, 114, 182, ${alpha * 0.8})`;
+        ctx.lineWidth = 3;
+        ctx.shadowColor = "rgba(244, 114, 182, 0.65)";
+        ctx.shadowBlur = 12;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Emitter pads
+      for (const em of state.level.pulseEmittersConfig) {
+        const center = this.gridToScreen(em.x, em.y);
+        ctx.save();
+        ctx.fillStyle = "#3b0764";
+        ctx.strokeStyle = "#e879f9";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(center.x, center.y, Math.max(6, cellSize * 0.22), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Acoustic Sweepers (Metronome Orbs)
+      for (const sw of state.sweepers) {
+        const pos = this.gridToScreen(sw.x, sw.y);
+        const r = Math.max(6, sw.radius * cellSize);
+
+        ctx.save();
+        // Outer resonance aura
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, r * 1.45, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(251, 113, 133, 0.18)";
+        ctx.fill();
+
+        // Core orb
+        const orbGrad = ctx.createRadialGradient(
+          pos.x - r * 0.25,
+          pos.y - r * 0.25,
+          r * 0.15,
+          pos.x,
+          pos.y,
+          r
+        );
+        orbGrad.addColorStop(0, "#ffe4e6");
+        orbGrad.addColorStop(0.45, sw.color || "#fb7185");
+        orbGrad.addColorStop(1, "#9f1239");
+
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
+        ctx.fillStyle = orbGrad;
+        ctx.shadowColor = sw.color || "#fb7185";
+        ctx.shadowBlur = 12;
+        ctx.fill();
+
+        // Spinning tuning-fork cross inside orb
+        ctx.translate(pos.x, pos.y);
+        ctx.rotate(state.elapsed * 3.8);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.75)";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(-r * 0.55, 0);
+        ctx.lineTo(r * 0.55, 0);
+        ctx.moveTo(0, -r * 0.55);
+        ctx.lineTo(0, r * 0.55);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    /**
+     * Reusable primitive: Draw the mallet-themed player marker.
+     */
+    drawMalletPlayer(state) {
+      const ctx = this.ctx;
+      const { player, activeTrace, elapsed } = state;
+      const pos = this.gridToScreen(player.renderPos.x, player.renderPos.y);
+      const { cellSize } = this.layout;
+      const headR = Math.max(6, cellSize * 0.24);
+      const isTracing = activeTrace.length > 0;
+
+      // Invulnerability blink
+      if (player.invulnTimer > 0 && Math.floor(elapsed * 16) % 2 === 0) {
+        return;
+      }
+
+      ctx.save();
+
+      // Strike ripple ring when landing on a node
+      if (player.strikePulse > 0) {
+        const ringR = headR * (1.2 + (1 - player.strikePulse) * 1.4);
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, ringR, 0, Math.PI * 2);
+        ctx.strokeStyle = isTracing
+          ? `rgba(34, 211, 238, ${player.strikePulse * 0.85})`
+          : `rgba(245, 176, 65, ${player.strikePulse * 0.85})`;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+
+      // Soft ground shadow
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y + 3, headR * 1.05, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(0, 0, 0, 0.42)";
+      ctx.fill();
+
+      // Rosewood mallet handle angled dynamically from movement direction
+      const angle = player.tiltAngle;
+      const handleLen = headR * 2.25;
+      const hx = pos.x + Math.cos(angle) * handleLen;
+      const hy = pos.y + Math.sin(angle) * handleLen;
+
+      ctx.beginPath();
+      ctx.moveTo(pos.x, pos.y);
+      ctx.lineTo(hx, hy);
+      ctx.strokeStyle = "#d4a373";
+      ctx.lineWidth = Math.max(3, headR * 0.42);
+      ctx.lineCap = "round";
+      ctx.stroke();
+
+      // Handle grip cap
+      ctx.beginPath();
+      ctx.arc(hx, hy, Math.max(2, headR * 0.24), 0, Math.PI * 2);
+      ctx.fillStyle = "#fef3c7";
+      ctx.fill();
+
+      // Mallet felt head
+      const headGrad = ctx.createRadialGradient(
+        pos.x - headR * 0.3,
+        pos.y - headR * 0.3,
+        headR * 0.15,
+        pos.x,
+        pos.y,
+        headR
+      );
+      if (isTracing) {
+        headGrad.addColorStop(0, "#ecfeff");
+        headGrad.addColorStop(0.5, "#22d3ee");
+        headGrad.addColorStop(1, "#0e7490");
+      } else {
+        headGrad.addColorStop(0, "#fff1f2");
+        headGrad.addColorStop(0.5, "#fb7185");
+        headGrad.addColorStop(1, "#be123c");
+      }
+
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, headR, 0, Math.PI * 2);
+      ctx.fillStyle = headGrad;
+      ctx.shadowColor = isTracing ? "#22d3ee" : "#f5b041";
+      ctx.shadowBlur = 12;
+      ctx.fill();
+
+      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = "#ffffff";
+      ctx.stroke();
+
+      ctx.restore();
+    }
+
+    drawParticles(state) {
+      const ctx = this.ctx;
+      for (const p of state.particles) {
+        const pos = this.gridToScreen(p.x, p.y);
+        const alpha = Math.max(0, p.life / p.maxLife);
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    drawFloatingTexts(state) {
+      const ctx = this.ctx;
+      for (const ft of state.floatingTexts) {
+        const pos = this.gridToScreen(ft.x, ft.y);
+        const alpha = Math.min(1, (ft.life / ft.maxLife) * 1.4);
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, alpha);
+        ctx.font = `700 ${ft.fontSize || 15}px Inter, Segoe UI, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = "#090c12";
+        ctx.fillText(ft.text, pos.x + 1, pos.y + 1);
+        ctx.fillStyle = ft.color || "#fde68a";
+        ctx.fillText(ft.text, pos.x, pos.y);
+        ctx.restore();
+      }
+    }
+
+    /**
+     * Reusable primitive: Draw clean arcade-style HUD bar and interactive buttons.
+     */
+    drawHUD(state) {
+      const ctx = this.ctx;
+      const { width, layout } = this;
+      const h = layout.hudHeight;
+      const compact = width < 720;
+
+      ctx.save();
+      ctx.fillStyle = "rgba(13, 18, 28, 0.92)";
+      ctx.fillRect(0, 0, width, h);
+
+      ctx.strokeStyle = "rgba(51, 65, 85, 0.8)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, h - 0.5);
+      ctx.lineTo(width, h - 0.5);
+      ctx.stroke();
+
+      const pad = compact ? 10 : 20;
+      const midY = h * 0.5;
+
+      // 1. Stage & Title Pill (left)
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#22d3ee";
+      ctx.font = `700 ${compact ? 10 : 11}px Inter, Segoe UI, sans-serif`;
+      ctx.fillText(`STAGE ${state.level.id} / ${MPP.Levels.LEVEL_DEFINITIONS.length}`, pad, midY - 14);
+
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = `700 ${compact ? 14 : 16}px Inter, Segoe UI, sans-serif`;
+      ctx.fillText(state.level.name.toUpperCase(), pad, midY + 7);
+
+      // 2. Territory Progress & Exact Area Target (center)
+      const centerX = compact ? width * 0.41 : width * 0.43;
+      const barW = compact ? Math.min(96, width * 0.18) : Math.min(210, width * 0.21);
+      const barH = 10;
+      const barX = centerX - barW * 0.5;
+      const barY = midY + 4;
+      const pct = Math.min(1, state.capturedCount / Math.max(1, state.level.targetCells));
+
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#cbd5e1";
+      ctx.font = `600 ${compact ? 10 : 12}px Inter, Segoe UI, sans-serif`;
+      ctx.fillText(
+        compact
+          ? `${state.capturedCount}/${state.level.targetCells} (${Math.round(pct * 100)}%)`
+          : `AREA ${state.capturedCount} / ${state.level.targetCells} CELLS (${Math.round(pct * 100)}%)`,
+        centerX,
+        midY - 12
+      );
+
+      ctx.fillStyle = "#1e293b";
+      this.roundRect(ctx, barX, barY, barW, barH, 5);
+      ctx.fill();
+
+      if (pct > 0) {
+        ctx.fillStyle = pct >= 1 ? "#34d399" : "#f5b041";
+        this.roundRect(ctx, barX, barY, Math.max(8, barW * pct), barH, 5);
+        ctx.fill();
+      }
+
+      // Exact Area Contract badge
+      const badgeW = compact ? 84 : 134;
+      const exactX = centerX + barW * 0.5 + (compact ? 52 : 90);
+      const badgeH = 42;
+      const badgeY = midY - badgeH * 0.5;
+      const currentExact = state.currentExactTarget;
+
+      ctx.fillStyle =
+        state.exactFlashTimer > 0
+          ? "rgba(245, 176, 65, 0.28)"
+          : "rgba(34, 211, 238, 0.12)";
+      this.roundRect(ctx, exactX - badgeW * 0.5, badgeY, badgeW, badgeH, 8);
+      ctx.fill();
+      ctx.strokeStyle = state.exactFlashTimer > 0 ? "#f5b041" : "rgba(34, 211, 238, 0.5)";
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = `700 ${compact ? 8 : 9}px Inter, Segoe UI, sans-serif`;
+      ctx.fillText(compact ? "EXACT" : "EXACT CONTRACT", exactX, badgeY + 13);
+
+      ctx.fillStyle = "#fde68a";
+      ctx.font = `800 ${compact ? 12 : 16}px Inter, Segoe UI, sans-serif`;
+      ctx.fillText(`${currentExact} CELLS`, exactX, badgeY + 29);
+
+      // 3. Score, Integrity, Beat & Action Buttons (right)
+      const rightEdge = width - pad;
+
+      // Buttons: Mute & Pause
+      const btnSize = 30;
+      const btnY = midY - btnSize * 0.5;
+      const pauseBtnX = rightEdge - btnSize;
+      const muteBtnX = pauseBtnX - btnSize - 8;
+
+      this.drawHudIconButton(
+        muteBtnX,
+        btnY,
+        btnSize,
+        btnSize,
+        state.muted ? "MUTE" : "SND",
+        !state.muted,
+        "toggleMute"
+      );
+      this.drawHudIconButton(
+        pauseBtnX,
+        btnY,
+        btnSize,
+        btnSize,
+        state.phase === "PAUSED" ? "▶" : "❚❚",
+        state.phase === "PAUSED",
+        "togglePause"
+      );
+
+      // Score & Integrity left of buttons
+      const statsX = muteBtnX - 16;
+      ctx.textAlign = "right";
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = `800 ${compact ? 14 : 16}px Inter, Segoe UI, sans-serif`;
+      ctx.fillText(String(state.score).padStart(5, "0"), statsX, midY - 11);
+
+      ctx.fillStyle = state.combo > 1 ? "#34d399" : "#94a3b8";
+      ctx.font = `700 11px Inter, Segoe UI, sans-serif`;
+      ctx.fillText(`COMBO x${state.combo}`, statsX, midY + 7);
+
+      // Mallet integrity pips & 4-beat metronome
+      if (!compact) {
+        const pipsX = statsX - 96;
+        for (let i = 0; i < state.maxIntegrity; i++) {
+          const px = pipsX - i * 16;
+          ctx.beginPath();
+          ctx.arc(px, midY - 10, 5, 0, Math.PI * 2);
+          ctx.fillStyle = i < state.integrity ? "#fb7185" : "#334155";
+          ctx.fill();
+        }
+        // 4-beat metronome dots
+        const activeBeat = state.beatCount % 4;
+        for (let b = 0; b < 4; b++) {
+          const bx = pipsX - (3 - b) * 11;
+          const isCurrent = b === activeBeat;
+          ctx.beginPath();
+          ctx.arc(bx, midY + 10, isCurrent ? 3.8 : 2.4, 0, Math.PI * 2);
+          ctx.fillStyle = isCurrent ? "#22d3ee" : "#334155";
+          ctx.fill();
+        }
+      }
+
+      ctx.restore();
+    }
+
+    drawHudIconButton(x, y, w, h, label, active, actionId) {
+      const ctx = this.ctx;
+      ctx.save();
+      ctx.fillStyle = active ? "rgba(34, 211, 238, 0.16)" : "rgba(30, 41, 59, 0.8)";
+      this.roundRect(ctx, x, y, w, h, 7);
+      ctx.fill();
+      ctx.strokeStyle = active ? "rgba(34, 211, 238, 0.65)" : "rgba(71, 85, 105, 0.7)";
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      ctx.fillStyle = "#e2e8f0";
+      ctx.font = "700 10px Inter, Segoe UI, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, x + w * 0.5, y + h * 0.5 + 0.5);
+      ctx.restore();
+
+      this.hitButtons.push({ x, y, w, h, action: actionId });
+    }
+
+    drawFooter(state) {
+      const ctx = this.ctx;
+      const { width, height, layout } = this;
+      const fy = height - layout.footerHeight * 0.5;
+
+      ctx.save();
+      ctx.fillStyle = "rgba(13, 18, 28, 0.88)";
+      ctx.fillRect(0, height - layout.footerHeight, width, layout.footerHeight);
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = `500 ${width < 680 ? 10 : 12}px Inter, Segoe UI, sans-serif`;
+
+      let msg =
+        "Move: WASD / Arrows or Click Grid  •  Trace closed loops to capture exact area  •  Z: Retract  •  P: Pause  •  R: Restart";
+      if (state.activeTrace.length > 0) {
+        msg = `TRACING PLANIMETER (${state.activeTrace.length} nodes) — Close back to boundary or self-loop to capture!`;
+        ctx.fillStyle = "#67e8f9";
+      } else if (state.lastCaptureSummary) {
+        msg = state.lastCaptureSummary;
+        ctx.fillStyle = "#fde68a";
+      }
+      ctx.fillText(msg, width * 0.5, fy);
+      ctx.restore();
+    }
+
+    drawOverlay(state) {
+      const ctx = this.ctx;
+      const { width, height } = this;
+
+      ctx.save();
+      ctx.fillStyle = "rgba(7, 10, 16, 0.76)";
+      ctx.fillRect(0, 0, width, height);
+
+      const cardW = Math.min(520, width - 32);
+      const cardH = Math.min(340, height - 48);
+      const cardX = (width - cardW) * 0.5;
+      const cardY = (height - cardH) * 0.5;
+
+      ctx.fillStyle = "#131926";
+      this.roundRect(ctx, cardX, cardY, cardW, cardH, 16);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(34, 211, 238, 0.5)";
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      const cx = width * 0.5;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      let title = "MALLET-PITCH PLANIMETER";
+      let subtitle = "Percussion Amphitheater Territory Capture";
+      let bodyLines = [];
+      let ctaLabel = "START PERFORMANCE";
+      let ctaAction = "confirm";
+
+      if (state.phase === "TITLE") {
+        bodyLines = [
+          "Trace connected planimeter boundaries across the marimba deck.",
+          "Close loops to capture territory — hit the EXACT CONTRACT area for Pitch Combos!",
+          "Avoid letting Acoustic Sweepers or Shock Rings strike your unclosed trace."
+        ];
+        ctaLabel = "START PERFORMANCE (SPACE / CLICK)";
+      } else if (state.phase === "PAUSED") {
+        title = "PERFORMANCE PAUSED";
+        subtitle = `Stage ${state.level.id}: ${state.level.name}`;
+        bodyLines = ["Take a breath between measures.", "Press P, ESC, or click Resume to continue."];
+        ctaLabel = "RESUME (SPACE / P)";
+      } else if (state.phase === "LEVEL_COMPLETE") {
+        title = "STAGE RESONATED!";
+        subtitle = `${state.level.name} Cleared`;
+        bodyLines = [
+          `Captured ${state.capturedCount} cells · Exact Contracts Matched: ${state.exactMatches}`,
+          `Current Score: ${state.score}`
+        ];
+        ctaLabel = "NEXT AMPHITHEATER (SPACE / CLICK)";
+      } else if (state.phase === "GAME_OVER") {
+        title = "MALLETS SHATTERED";
+        subtitle = `Stage ${state.level.id}: ${state.level.name}`;
+        bodyLines = [
+          `Final Score: ${state.score} · Exact Contracts: ${state.exactMatches}`,
+          "Your planimeter trace took too many acoustic impacts."
+        ];
+        ctaLabel = "RETRY STAGE (SPACE / R)";
+      } else if (state.phase === "VICTORY") {
+        title = "GRAND AMPHITHEATER MASTERED!";
+        subtitle = "All Percussion Stages Resonated";
+        bodyLines = [
+          `Final Score: ${state.score}`,
+          `Total Exact Contracts Matched: ${state.exactMatches}`
+        ];
+        ctaLabel = "PLAY AGAIN (SPACE / CLICK)";
+      }
+
+      ctx.fillStyle = "#22d3ee";
+      ctx.font = `800 ${width < 560 ? 20 : 25}px Inter, Segoe UI, sans-serif`;
+      ctx.fillText(title, cx, cardY + 58);
+
+      ctx.fillStyle = "#f5b041";
+      ctx.font = `600 13px Inter, Segoe UI, sans-serif`;
+      ctx.fillText(subtitle, cx, cardY + 90);
+
+      ctx.fillStyle = "#cbd5e1";
+      ctx.font = `400 ${width < 560 ? 12 : 13.5}px Inter, Segoe UI, sans-serif`;
+      bodyLines.forEach((line, idx) => {
+        ctx.fillText(line, cx, cardY + 138 + idx * 24);
+      });
+
+      // CTA Button
+      const btnW = Math.min(320, cardW - 48);
+      const btnH = 44;
+      const btnX = cx - btnW * 0.5;
+      const btnY = cardY + cardH - 72;
+
+      const btnGrad = ctx.createLinearGradient(btnX, btnY, btnX + btnW, btnY);
+      btnGrad.addColorStop(0, "#0891b2");
+      btnGrad.addColorStop(1, "#22d3ee");
+
+      ctx.fillStyle = btnGrad;
+      this.roundRect(ctx, btnX, btnY, btnW, btnH, 10);
+      ctx.fill();
+
+      ctx.fillStyle = "#082f49";
+      ctx.font = "800 13px Inter, Segoe UI, sans-serif";
+      ctx.fillText(ctaLabel, cx, btnY + btnH * 0.5 + 1);
+
+      this.hitButtons.push({ x: btnX, y: btnY, w: btnW, h: btnH, action: ctaAction });
+      ctx.restore();
+    }
+
+    roundRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w * 0.5, h * 0.5);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.arcTo(x + w, y, x + w, y + h, radius);
+      ctx.arcTo(x + w, y + h, x, y + h, radius);
+      ctx.arcTo(x, y + h, x, y, radius);
+      ctx.arcTo(x, y, x + w, y, radius);
+      ctx.closePath();
+    }
+  }
+
+  MPP.Renderer = Renderer;
+})(window);

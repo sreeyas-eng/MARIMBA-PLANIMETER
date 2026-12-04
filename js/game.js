@@ -1,0 +1,781 @@
+(function (global) {
+  "use strict";
+
+  const MPP = (global.MPP = global.MPP || {});
+
+  class Game {
+    constructor(renderer, input, audio) {
+      this.renderer = renderer;
+      this.input = input;
+      this.audio = audio;
+
+      this.state = {
+        phase: "TITLE",
+        levelIndex: 0,
+        level: null,
+        score: 0,
+        combo: 1,
+        exactMatches: 0,
+        exactTargetIdx: 0,
+        currentExactTarget: 6,
+        integrity: 3,
+        maxIntegrity: 3,
+        capturedCount: 0,
+        activeTrace: [],
+        autoPath: [],
+        hoverNode: null,
+        previewPath: [],
+        player: {
+          gridNode: { x: 0, y: 0 },
+          fromNode: { x: 0, y: 0 },
+          targetNode: { x: 0, y: 0 },
+          renderPos: { x: 0, y: 0 },
+          moveProgress: 0,
+          moving: false,
+          moveSpeed: 9.5,
+          tiltAngle: -Math.PI * 0.25,
+          targetTiltAngle: -Math.PI * 0.25,
+          strikePulse: 0,
+          invulnTimer: 0
+        },
+        sweepers: [],
+        pulseRings: [],
+        dampersActive: false,
+        damperWarning: false,
+        beatTimer: 0,
+        beatCount: 0,
+        beatProgress: 0,
+        elapsed: 0,
+        shakeTime: 0,
+        shakeIntensity: 0,
+        exactFlashTimer: 0,
+        lastCaptureSummary: "",
+        particles: [],
+        floatingTexts: [],
+        muted: false
+      };
+
+      this.loadLevel(0, false);
+    }
+
+    loadLevel(levelIndex, keepScore) {
+      const level = MPP.Levels.createLevelInstance(levelIndex);
+      const s = this.state;
+
+      s.levelIndex = levelIndex;
+      s.level = level;
+      if (!keepScore) {
+        s.score = 0;
+        s.exactMatches = 0;
+      }
+      s.combo = 1;
+      s.exactTargetIdx = 0;
+      s.currentExactTarget = level.exactTargets[0];
+      s.integrity = s.maxIntegrity;
+      s.capturedCount = 0;
+      s.activeTrace = [];
+      s.autoPath = [];
+      s.previewPath = [];
+      s.dampersActive = false;
+      s.damperWarning = false;
+      s.beatTimer = 0;
+      s.beatCount = 0;
+      s.beatProgress = 0;
+      s.shakeTime = 0;
+      s.exactFlashTimer = 0;
+      s.lastCaptureSummary = "";
+      s.particles = [];
+      s.floatingTexts = [];
+      s.pulseRings = [];
+
+      let spawn = level.spawnNode;
+      if (!MPP.Collision.isSafeBoundaryNode(level.grid, spawn.x, spawn.y, false)) {
+        spawn = MPP.Collision.findSafeSpawnNode(level.grid, false);
+      }
+
+      s.player = {
+        gridNode: { x: spawn.x, y: spawn.y },
+        fromNode: { x: spawn.x, y: spawn.y },
+        targetNode: { x: spawn.x, y: spawn.y },
+        renderPos: { x: spawn.x, y: spawn.y },
+        moveProgress: 0,
+        moving: false,
+        moveSpeed: 9.5,
+        tiltAngle: -Math.PI * 0.25,
+        targetTiltAngle: -Math.PI * 0.25,
+        strikePulse: 0,
+        invulnTimer: 0
+      };
+
+      s.sweepers = level.sweepersConfig.map((cfg) => ({ ...cfg }));
+
+      this.renderer.resize(level.cols, level.rows);
+      this.announceStatus(`Stage ${level.id}: ${level.name}`);
+    }
+
+    announceStatus(msg) {
+      const sr = global.document && global.document.getElementById("sr-status");
+      if (sr) {
+        sr.textContent = msg;
+      }
+    }
+
+    setPhase(nextPhase) {
+      this.state.phase = nextPhase;
+      this.announceStatus(`Game state: ${nextPhase}`);
+    }
+
+    update(dt) {
+      const s = this.state;
+      s.elapsed += dt;
+
+      this.handleInputActions();
+      this.updateHoverPreview();
+
+      if (s.shakeTime > 0) {
+        s.shakeTime = Math.max(0, s.shakeTime - dt);
+      }
+      if (s.exactFlashTimer > 0) {
+        s.exactFlashTimer = Math.max(0, s.exactFlashTimer - dt);
+      }
+
+      this.updateParticles(dt);
+      this.updateFloatingTexts(dt);
+
+      if (s.phase !== "PLAYING") {
+        return;
+      }
+
+      if (s.player.invulnTimer > 0) {
+        s.player.invulnTimer = Math.max(0, s.player.invulnTimer - dt);
+      }
+      if (s.player.strikePulse > 0) {
+        s.player.strikePulse = Math.max(0, s.player.strikePulse - dt * 3.2);
+      }
+
+      this.updateMetronome(dt);
+      this.updatePlayerMovement(dt);
+      this.updateSweepers(dt);
+      this.updatePulseRings(dt);
+    }
+
+    handleInputActions() {
+      const actions = this.input.consumeActions();
+      const s = this.state;
+
+      for (const act of actions) {
+        if (act.type === "mute") {
+          s.muted = this.audio.toggleMute();
+          continue;
+        }
+
+        if (act.type === "pause") {
+          if (s.phase === "PLAYING") {
+            this.setPhase("PAUSED");
+          } else if (s.phase === "PAUSED") {
+            this.setPhase("PLAYING");
+          }
+          continue;
+        }
+
+        if (act.type === "restart") {
+          if (s.phase === "PLAYING" || s.phase === "PAUSED" || s.phase === "GAME_OVER") {
+            this.loadLevel(s.levelIndex, s.levelIndex > 0 && s.phase === "GAME_OVER");
+            this.setPhase("PLAYING");
+          }
+          continue;
+        }
+
+        if (act.type === "confirm") {
+          this.handleConfirmAction();
+          continue;
+        }
+
+        if (act.type === "retract") {
+          if (s.phase === "PLAYING") {
+            this.retractLastTraceNode();
+          }
+          continue;
+        }
+
+        if (act.type === "dirTap") {
+          if (s.phase === "PLAYING") {
+            const vec = MPP.DIR_VECTORS[act.dir];
+            s.autoPath = [];
+            if (!s.player.moving) {
+              this.tryStepPlayer(vec.dx, vec.dy);
+            }
+          }
+          continue;
+        }
+
+        if (act.type === "pointerClick" || act.type === "pointerDrag") {
+          this.audio.ensureContext();
+          if (act.type === "pointerClick") {
+            const btn = this.renderer.findHitButton(act.x, act.y);
+            if (btn) {
+              this.triggerUIButton(btn.action);
+              continue;
+            }
+          }
+
+          if (s.phase === "PLAYING") {
+            const node = this.renderer.screenToGridNode(act.x, act.y);
+            if (node) {
+              this.commandMoveToNode(node);
+            }
+          }
+        }
+      }
+    }
+
+    triggerUIButton(actionId) {
+      const s = this.state;
+      if (actionId === "toggleMute") {
+        s.muted = this.audio.toggleMute();
+      } else if (actionId === "togglePause") {
+        if (s.phase === "PLAYING") this.setPhase("PAUSED");
+        else if (s.phase === "PAUSED") this.setPhase("PLAYING");
+      } else if (actionId === "confirm") {
+        this.handleConfirmAction();
+      }
+    }
+
+    handleConfirmAction() {
+      const s = this.state;
+      this.audio.ensureContext();
+
+      if (s.phase === "TITLE") {
+        this.setPhase("PLAYING");
+      } else if (s.phase === "PAUSED") {
+        this.setPhase("PLAYING");
+      } else if (s.phase === "LEVEL_COMPLETE") {
+        const nextIdx = s.levelIndex + 1;
+        if (nextIdx < MPP.Levels.LEVEL_DEFINITIONS.length) {
+          this.loadLevel(nextIdx, true);
+          this.setPhase("PLAYING");
+        } else {
+          this.setPhase("VICTORY");
+        }
+      } else if (s.phase === "GAME_OVER") {
+        this.loadLevel(s.levelIndex, false);
+        this.setPhase("PLAYING");
+      } else if (s.phase === "VICTORY") {
+        this.loadLevel(0, false);
+        this.setPhase("PLAYING");
+      } else if (s.phase === "PLAYING") {
+        // Mallet resonance ping
+        s.player.strikePulse = 1;
+        this.audio.playStep(s.player.gridNode.x, s.activeTrace.length > 0);
+      }
+    }
+
+    updateHoverPreview() {
+      const s = this.state;
+      if (s.phase !== "PLAYING" || !this.input.pointer.inside) {
+        s.hoverNode = null;
+        s.previewPath = [];
+        return;
+      }
+      const node = this.renderer.screenToGridNode(
+        this.input.pointer.x,
+        this.input.pointer.y
+      );
+      if (!node) {
+        s.hoverNode = null;
+        s.previewPath = [];
+        return;
+      }
+      s.hoverNode = node;
+
+      if (
+        !s.player.moving &&
+        (node.x !== s.player.gridNode.x || node.y !== s.player.gridNode.y)
+      ) {
+        s.previewPath = MPP.Collision.findNodePath(
+          s.level.grid,
+          s.player.gridNode,
+          node,
+          s.activeTrace,
+          s.dampersActive
+        );
+      } else {
+        s.previewPath = [];
+      }
+    }
+
+    commandMoveToNode(targetNode) {
+      const s = this.state;
+      const startNode = s.player.moving ? s.player.targetNode : s.player.gridNode;
+      if (targetNode.x === startNode.x && targetNode.y === startNode.y) {
+        return;
+      }
+      const path = MPP.Collision.findNodePath(
+        s.level.grid,
+        startNode,
+        targetNode,
+        s.activeTrace,
+        s.dampersActive
+      );
+      if (path.length > 0) {
+        s.autoPath = path;
+      }
+    }
+
+    retractLastTraceNode() {
+      const s = this.state;
+      if (s.player.moving || s.activeTrace.length === 0) {
+        return;
+      }
+      s.autoPath = [];
+      if (s.activeTrace.length === 1) {
+        const origin = s.activeTrace.pop();
+        s.player.gridNode = { ...origin };
+        s.player.renderPos = { ...origin };
+        return;
+      }
+      const prev = s.activeTrace.pop();
+      s.player.gridNode = { ...prev };
+      s.player.renderPos = { ...prev };
+      s.player.strikePulse = 0.8;
+      if (s.activeTrace.length === 1 && MPP.Collision.isSafeBoundaryNode(s.level.grid, prev.x, prev.y, s.dampersActive)) {
+        s.activeTrace = [];
+      }
+      this.audio.playStep(prev.x, false);
+    }
+
+    updatePlayerMovement(dt) {
+      const s = this.state;
+      const p = s.player;
+
+      // Smooth mallet handle tilt interpolation
+      let angleDiff = p.targetTiltAngle - p.tiltAngle;
+      while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+      while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+      p.tiltAngle += angleDiff * Math.min(1, dt * 14);
+
+      if (!p.moving) {
+        const activeDir = this.input.getActiveDirection();
+        if (activeDir) {
+          s.autoPath = [];
+          this.tryStepPlayer(activeDir.dx, activeDir.dy);
+        } else if (s.autoPath.length > 0) {
+          const next = s.autoPath.shift();
+          const dx = next.x - p.gridNode.x;
+          const dy = next.y - p.gridNode.y;
+          if (!this.tryStepPlayer(dx, dy)) {
+            s.autoPath = [];
+          }
+        }
+      }
+
+      if (p.moving) {
+        p.moveProgress += dt * p.moveSpeed;
+        if (p.moveProgress >= 1) {
+          p.moving = false;
+          p.moveProgress = 0;
+          p.gridNode = { x: p.targetNode.x, y: p.targetNode.y };
+          p.renderPos = { x: p.targetNode.x, y: p.targetNode.y };
+          p.strikePulse = 1;
+          this.onArriveAtNode(p.gridNode);
+        } else {
+          const t = p.moveProgress;
+          p.renderPos = {
+            x: p.fromNode.x + (p.targetNode.x - p.fromNode.x) * t,
+            y: p.fromNode.y + (p.targetNode.y - p.fromNode.y) * t
+          };
+        }
+      }
+    }
+
+    tryStepPlayer(dx, dy) {
+      const s = this.state;
+      const p = s.player;
+      const grid = s.level.grid;
+      const nx = p.gridNode.x + dx;
+      const ny = p.gridNode.y + dy;
+
+      if (!MPP.Collision.isEdgeTraversable(grid, p.gridNode.x, p.gridNode.y, nx, ny, s.dampersActive)) {
+        return false;
+      }
+
+      // Disallow immediate 180-degree reversal onto active trace's previous node
+      if (s.activeTrace.length >= 2) {
+        const prev = s.activeTrace[s.activeTrace.length - 2];
+        if (prev.x === nx && prev.y === ny) {
+          return false;
+        }
+      }
+
+      // If starting an interior excursion from a safe boundary, anchor origin node
+      const leavingIntoField = MPP.Collision.isEdgeInOpenField(
+        grid,
+        p.gridNode.x,
+        p.gridNode.y,
+        nx,
+        ny,
+        s.dampersActive
+      );
+      if (s.activeTrace.length === 0 && leavingIntoField) {
+        s.activeTrace.push({ x: p.gridNode.x, y: p.gridNode.y });
+      }
+
+      p.fromNode = { x: p.gridNode.x, y: p.gridNode.y };
+      p.targetNode = { x: nx, y: ny };
+      p.moveProgress = 0;
+      p.moving = true;
+      p.targetTiltAngle = Math.atan2(-dy, -dx) + 0.35;
+      return true;
+    }
+
+    onArriveAtNode(node) {
+      const s = this.state;
+      const grid = s.level.grid;
+      const isTracing = s.activeTrace.length > 0;
+
+      this.audio.playStep(node.x, isTracing);
+      this.spawnNodeSpark(node.x, node.y, isTracing ? "#22d3ee" : "#f5b041", 4);
+
+      if (!isTracing) {
+        return;
+      }
+
+      // 1. Check for self-loop closure onto an earlier trace node
+      let selfLoopIdx = -1;
+      for (let i = 0; i <= s.activeTrace.length - 3; i++) {
+        if (s.activeTrace[i].x === node.x && s.activeTrace[i].y === node.y) {
+          selfLoopIdx = i;
+          break;
+        }
+      }
+
+      if (selfLoopIdx !== -1) {
+        const cycle = s.activeTrace.slice(selfLoopIdx);
+        const result = MPP.Collision.solveSelfLoopCapture(grid, cycle, s.dampersActive);
+        if (result.capturedCells.length > 0) {
+          this.applyCapture(result.capturedCells, node);
+          s.activeTrace = [];
+          s.autoPath = [];
+          return;
+        }
+      }
+
+      // 2. Check for boundary-to-boundary closure
+      if (MPP.Collision.isSafeBoundaryNode(grid, node.x, node.y, s.dampersActive)) {
+        if (s.activeTrace.length >= 2) {
+          const fullTrace = s.activeTrace.concat([{ x: node.x, y: node.y }]);
+          const result = MPP.Collision.solveBoundaryCapture(grid, fullTrace, s.dampersActive);
+          if (result.capturedCells.length > 0) {
+            this.applyCapture(result.capturedCells, node);
+            s.activeTrace = [];
+            s.autoPath = [];
+            return;
+          }
+        }
+        // Returned to boundary without enclosing any new area
+        s.activeTrace = [];
+        return;
+      }
+
+      // 3. Still inside open playable space: prevent crossing existing trace body
+      const alreadyInTrace = s.activeTrace.some((n) => n.x === node.x && n.y === node.y);
+      if (!alreadyInTrace) {
+        s.activeTrace.push({ x: node.x, y: node.y });
+      }
+    }
+
+    applyCapture(capturedCells, focalNode) {
+      const s = this.state;
+      const grid = s.level.grid;
+      const CT = MPP.Levels.CELL_TYPE;
+
+      for (const cell of capturedCells) {
+        grid[cell.y][cell.x] = CT.CAPTURED;
+      }
+
+      const area = capturedCells.length;
+      s.capturedCount += area;
+
+      const isExact = area === s.currentExactTarget;
+      let points = area * 25;
+
+      if (isExact) {
+        s.combo += 1;
+        s.exactMatches += 1;
+        points += 300 * s.combo;
+        s.exactFlashTimer = 0.85;
+        s.exactTargetIdx = (s.exactTargetIdx + 1) % s.level.exactTargets.length;
+        s.currentExactTarget = s.level.exactTargets[s.exactTargetIdx];
+        s.lastCaptureSummary = `EXACT MATCH! Captured ${area} cells (+${points} pts · Combo x${s.combo})`;
+      } else {
+        s.combo = 1;
+        s.lastCaptureSummary = `Captured ${area} cells (Contract wanted ${s.currentExactTarget}) +${points} pts`;
+      }
+
+      s.score += points;
+      this.audio.playCapture(isExact);
+
+      // Visual feedback at centroid of captured region
+      let sumX = 0;
+      let sumY = 0;
+      for (const c of capturedCells) {
+        sumX += c.x + 0.5;
+        sumY += c.y + 0.5;
+        this.spawnNodeSpark(c.x + 0.5, c.y + 0.5, isExact ? "#fde68a" : "#f5b041", 3);
+      }
+      const cx = sumX / area;
+      const cy = sumY / area;
+
+      s.floatingTexts.push({
+        x: cx,
+        y: cy,
+        text: isExact ? `EXACT ${area}! +${points}` : `+${area} CELLS`,
+        color: isExact ? "#67e8f9" : "#fde68a",
+        fontSize: isExact ? 17 : 14,
+        life: 1.35,
+        maxLife: 1.35
+      });
+
+      // Eject any sweeper trapped inside newly captured cells
+      this.relocateTrappedSweepers();
+
+      // Check stage completion
+      if (s.capturedCount >= s.level.targetCells) {
+        this.audio.playLevelClear();
+        const isFinal = s.levelIndex + 1 >= MPP.Levels.LEVEL_DEFINITIONS.length;
+        this.setPhase(isFinal ? "VICTORY" : "LEVEL_COMPLETE");
+      }
+    }
+
+    relocateTrappedSweepers() {
+      const s = this.state;
+      const grid = s.level.grid;
+      const openCells = [];
+      for (let y = 0; y < s.level.rows; y++) {
+        for (let x = 0; x < s.level.cols; x++) {
+          if (MPP.Collision.isCellUncapturedPlayable(grid[y][x], s.dampersActive)) {
+            openCells.push({ x: x + 0.5, y: y + 0.5 });
+          }
+        }
+      }
+      if (openCells.length === 0) {
+        return;
+      }
+
+      for (const sw of s.sweepers) {
+        const cx = Math.floor(sw.x);
+        const cy = Math.floor(sw.y);
+        const type = MPP.Collision.getCellType(grid, cx, cy);
+        if (!MPP.Collision.isCellUncapturedPlayable(type, s.dampersActive)) {
+          const pick = openCells[Math.floor(Math.random() * openCells.length)];
+          sw.x = pick.x;
+          sw.y = pick.y;
+          this.spawnNodeSpark(sw.x, sw.y, "#fb7185", 10);
+        }
+      }
+    }
+
+    updateMetronome(dt) {
+      const s = this.state;
+      const beatDuration = 60 / s.level.bpm;
+      s.beatTimer += dt;
+      s.beatProgress = Math.min(1, s.beatTimer / beatDuration);
+
+      if (s.beatTimer >= beatDuration) {
+        s.beatTimer -= beatDuration;
+        s.beatCount += 1;
+        s.beatProgress = 0;
+
+        this.audio.playBeat(s.beatCount % 4 === 0);
+
+        // Toggle harmonic dampers on beat interval
+        const dInt = s.level.damperIntervalBeats;
+        if (dInt > 0) {
+          const phaseBeat = s.beatCount % dInt;
+          s.damperWarning = phaseBeat === dInt - 1;
+          if (phaseBeat === 0) {
+            s.dampersActive = !s.dampersActive;
+            s.damperWarning = false;
+            if (s.dampersActive) {
+              this.relocateTrappedSweepers();
+            }
+          }
+        }
+
+        // Emit resonance pulse ring on beat interval
+        const pInt = s.level.pulseIntervalBeats;
+        if (pInt > 0 && s.beatCount % pInt === 0) {
+          for (const em of s.level.pulseEmittersConfig) {
+            s.pulseRings.push({
+              x: em.x,
+              y: em.y,
+              radius: 0.35,
+              maxRadius: em.maxRadius,
+              speed: em.speed
+            });
+          }
+        }
+      }
+    }
+
+    updateSweepers(dt) {
+      const s = this.state;
+      const grid = s.level.grid;
+
+      for (const sw of s.sweepers) {
+        const nextX = sw.x + sw.vx * dt;
+        if (this.circleHitsSolidCell(nextX, sw.y, sw.radius, grid, s.dampersActive)) {
+          sw.vx = -sw.vx;
+        } else {
+          sw.x = nextX;
+        }
+
+        const nextY = sw.y + sw.vy * dt;
+        if (this.circleHitsSolidCell(sw.x, nextY, sw.radius, grid, s.dampersActive)) {
+          sw.vy = -sw.vy;
+        } else {
+          sw.y = nextY;
+        }
+
+        if (
+          s.player.invulnTimer <= 0 &&
+          s.activeTrace.length > 0 &&
+          MPP.Collision.checkSweeperHitsTrace(sw, s.activeTrace, s.player.renderPos)
+        ) {
+          this.shatterTrace();
+          break;
+        }
+      }
+    }
+
+    circleHitsSolidCell(px, py, r, grid, dampersActive) {
+      const minCx = Math.floor(px - r);
+      const maxCx = Math.floor(px + r);
+      const minCy = Math.floor(py - r);
+      const maxCy = Math.floor(py + r);
+
+      for (let cy = minCy; cy <= maxCy; cy++) {
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          const type = MPP.Collision.getCellType(grid, cx, cy);
+          if (!MPP.Collision.isCellUncapturedPlayable(type, dampersActive)) {
+            const closestX = Math.max(cx, Math.min(px, cx + 1));
+            const closestY = Math.max(cy, Math.min(py, cy + 1));
+            const dx = px - closestX;
+            const dy = py - closestY;
+            if (dx * dx + dy * dy < r * r) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    }
+
+    updatePulseRings(dt) {
+      const s = this.state;
+      for (let i = s.pulseRings.length - 1; i >= 0; i--) {
+        const ring = s.pulseRings[i];
+        ring.radius += ring.speed * dt;
+        if (
+          s.player.invulnTimer <= 0 &&
+          s.activeTrace.length > 0 &&
+          MPP.Collision.checkPulseRingHitsTrace(ring, s.activeTrace, s.player.renderPos)
+        ) {
+          this.shatterTrace();
+        }
+        if (ring.radius >= ring.maxRadius) {
+          s.pulseRings.splice(i, 1);
+        }
+      }
+    }
+
+    shatterTrace() {
+      const s = this.state;
+      const origin = s.activeTrace[0] || s.player.gridNode;
+
+      for (const n of s.activeTrace) {
+        this.spawnNodeSpark(n.x, n.y, "#fb7185", 7);
+      }
+
+      s.activeTrace = [];
+      s.autoPath = [];
+      s.combo = 1;
+      s.integrity -= 1;
+      s.shakeTime = 0.28;
+      s.shakeIntensity = 7;
+
+      s.player.moving = false;
+      s.player.moveProgress = 0;
+      s.player.gridNode = { x: origin.x, y: origin.y };
+      s.player.targetNode = { x: origin.x, y: origin.y };
+      s.player.renderPos = { x: origin.x, y: origin.y };
+      s.player.invulnTimer = 1.4;
+
+      this.audio.playTraceBreak();
+      s.lastCaptureSummary = "TRACE SHATTERED! Keep clear of Sweepers & Shock Rings while tracing.";
+
+      s.floatingTexts.push({
+        x: origin.x,
+        y: Math.max(0.6, origin.y),
+        text: "TRACE SHATTERED!",
+        color: "#fb7185",
+        fontSize: 15,
+        life: 1.2,
+        maxLife: 1.2
+      });
+
+      if (s.integrity <= 0) {
+        this.setPhase("GAME_OVER");
+      }
+    }
+
+    spawnNodeSpark(gx, gy, color, count) {
+      const s = this.state;
+      for (let i = 0; i < count; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = 0.7 + Math.random() * 2.2;
+        s.particles.push({
+          x: gx,
+          y: gy,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          size: 2 + Math.random() * 2.5,
+          color,
+          life: 0.35 + Math.random() * 0.3,
+          maxLife: 0.65
+        });
+      }
+    }
+
+    updateParticles(dt) {
+      const list = this.state.particles;
+      for (let i = list.length - 1; i >= 0; i--) {
+        const p = list[i];
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.life -= dt;
+        if (p.life <= 0) {
+          list.splice(i, 1);
+        }
+      }
+    }
+
+    updateFloatingTexts(dt) {
+      const list = this.state.floatingTexts;
+      for (let i = list.length - 1; i >= 0; i--) {
+        const ft = list[i];
+        ft.y -= dt * 0.7;
+        ft.life -= dt;
+        if (ft.life <= 0) {
+          list.splice(i, 1);
+        }
+      }
+    }
+
+    render() {
+      this.renderer.render(this.state);
+    }
+  }
+
+  MPP.Game = Game;
+})(window);

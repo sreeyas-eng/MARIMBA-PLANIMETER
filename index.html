@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="description" content="Mallet-Pitch Planimeter — A 2D percussion amphitheater arcade game where you trace closed boundaries to capture exact territory areas.">
+  <title>Mallet-Pitch Planimeter</title>
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="app-shell" class="app-shell">
+    <div id="stage-frame" class="stage-frame">
+      <canvas id="game-canvas" aria-label="Mallet-Pitch Planimeter game canvas" tabindex="0">
+        Your browser does not support the HTML5 Canvas element.
+      </canvas>
+      <div id="sr-status" class="sr-only" aria-live="polite"></div>
+    </div>
+  </main>
+
+  <!-- Modular vanilla JS architecture (works on both file:// and HTTP servers) -->
+  <script defer src="js/levels.js"></script>
+  <script defer src="js/collision.js"></script>
+  <script defer src="js/audio.js"></script>
+  <script defer src="js/input.js"></script>
+  <script defer src="js/renderer.js"></script>
+  <script defer src="js/game.js"></script>
+  <script defer src="js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,210 @@
+(function (global) {
+  "use strict";
+
+  const MPP = (global.MPP = global.MPP || {});
+
+  const CELL_TYPE = Object.freeze({
+    VOID: -1,
+    PLAYABLE: 0,
+    CAPTURED: 1,
+    DAMPER: 2
+  });
+
+  /**
+   * Build a 2D grid (rows x cols) initialized to PLAYABLE, then apply masks.
+   */
+  function createGrid(cols, rows, voidRects, voidCells, damperCells) {
+    const grid = [];
+    for (let y = 0; y < rows; y++) {
+      const row = new Array(cols).fill(CELL_TYPE.PLAYABLE);
+      grid.push(row);
+    }
+
+    if (Array.isArray(voidRects)) {
+      for (const rect of voidRects) {
+        for (let y = rect.y; y < rect.y + rect.h; y++) {
+          for (let x = rect.x; x < rect.x + rect.w; x++) {
+            if (y >= 0 && y < rows && x >= 0 && x < cols) {
+              grid[y][x] = CELL_TYPE.VOID;
+            }
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(voidCells)) {
+      for (const [x, y] of voidCells) {
+        if (y >= 0 && y < rows && x >= 0 && x < cols) {
+          grid[y][x] = CELL_TYPE.VOID;
+        }
+      }
+    }
+
+    if (Array.isArray(damperCells)) {
+      for (const [x, y] of damperCells) {
+        if (y >= 0 && y < rows && x >= 0 && x < cols && grid[y][x] !== CELL_TYPE.VOID) {
+          grid[y][x] = CELL_TYPE.DAMPER;
+        }
+      }
+    }
+
+    return grid;
+  }
+
+  /**
+   * Count total playable (non-void) cells in a grid.
+   */
+  function countPlayableCells(grid) {
+    let total = 0;
+    for (let y = 0; y < grid.length; y++) {
+      for (let x = 0; x < grid[y].length; x++) {
+        if (grid[y][x] !== CELL_TYPE.VOID) {
+          total++;
+        }
+      }
+    }
+    return total;
+  }
+
+  const LEVEL_DEFINITIONS = [
+    {
+      id: 1,
+      name: "Marimba Prelude",
+      subtitle: "Carve clean loops and match exact pitch areas",
+      cols: 16,
+      rows: 10,
+      bpm: 92,
+      targetRatio: 0.45,
+      exactTargets: [6, 8, 9, 12],
+      damperIntervalBeats: 0,
+      pulseIntervalBeats: 0,
+      spawnNode: { x: 8, y: 0 },
+      sweepers: [
+        { x: 8.5, y: 5.5, vx: 2.6, vy: 1.9, radius: 0.34, color: "#fb7185" }
+      ],
+      pulseEmitters: [],
+      buildGrid() {
+        // Stepped amphitheater wings on top and bottom corners
+        const voidCells = [
+          [0, 0], [1, 0], [0, 1],
+          [14, 0], [15, 0], [15, 1],
+          [0, 8], [0, 9], [1, 9],
+          [15, 8], [14, 9], [15, 9]
+        ];
+        return createGrid(this.cols, this.rows, [], voidCells, []);
+      }
+    },
+    {
+      id: 2,
+      name: "Vibraphone Arch",
+      subtitle: "Navigate acoustic pillars and rhythmic damper bars",
+      cols: 18,
+      rows: 11,
+      bpm: 106,
+      targetRatio: 0.48,
+      exactTargets: [6, 10, 8, 12],
+      damperIntervalBeats: 4,
+      pulseIntervalBeats: 0,
+      spawnNode: { x: 9, y: 0 },
+      sweepers: [
+        { x: 5.5, y: 5.5, vx: 2.9, vy: -2.2, radius: 0.33, color: "#fb7185" },
+        { x: 12.5, y: 6.5, vx: -2.7, vy: 2.4, radius: 0.33, color: "#f472b6" }
+      ],
+      pulseEmitters: [],
+      buildGrid() {
+        const voidCells = [
+          // Amphitheater curved rim corners
+          [0, 0], [1, 0], [2, 0], [0, 1], [1, 1], [0, 2],
+          [15, 0], [16, 0], [17, 0], [16, 1], [17, 1], [17, 2],
+          [0, 9], [0, 10], [1, 10],
+          [17, 9], [16, 10], [17, 10]
+        ];
+        // Two symmetric acoustic stone columns
+        const voidRects = [
+          { x: 4, y: 4, w: 2, h: 2 },
+          { x: 12, y: 4, w: 2, h: 2 }
+        ];
+        // Harmonic damper tiles that toggle open/closed every 4 beats
+        const damperCells = [
+          [8, 3], [9, 3],
+          [8, 7], [9, 7],
+          [3, 5], [14, 5]
+        ];
+        return createGrid(this.cols, this.rows, voidRects, voidCells, damperCells);
+      }
+    },
+    {
+      id: 3,
+      name: "Timpani Resonance",
+      subtitle: "Dodge expanding shock rings across the grand bowl",
+      cols: 20,
+      rows: 12,
+      bpm: 118,
+      targetRatio: 0.50,
+      exactTargets: [8, 12, 9, 15],
+      damperIntervalBeats: 4,
+      pulseIntervalBeats: 8,
+      spawnNode: { x: 10, y: 0 },
+      sweepers: [
+        { x: 5.5, y: 3.5, vx: 3.2, vy: 2.5, radius: 0.32, color: "#fb7185" },
+        { x: 14.5, y: 8.5, vx: -3.1, vy: -2.6, radius: 0.32, color: "#c084fc" }
+      ],
+      pulseEmitters: [
+        { x: 10, y: 6, maxRadius: 6.2, speed: 3.4 }
+      ],
+      buildGrid() {
+        const voidCells = [
+          [0, 0], [1, 0], [2, 0], [0, 1], [1, 1], [0, 2],
+          [17, 0], [18, 0], [19, 0], [18, 1], [19, 1], [19, 2],
+          [0, 9], [0, 10], [0, 11], [1, 10], [1, 11], [2, 11],
+          [19, 9], [18, 10], [19, 10], [17, 11], [18, 11], [19, 11]
+        ];
+        const voidRects = [
+          { x: 9, y: 5, w: 2, h: 2 },
+          { x: 4, y: 3, w: 1, h: 2 },
+          { x: 15, y: 7, w: 1, h: 2 }
+        ];
+        const damperCells = [
+          [6, 5], [6, 6],
+          [13, 5], [13, 6],
+          [9, 2], [10, 2],
+          [9, 9], [10, 9]
+        ];
+        return createGrid(this.cols, this.rows, voidRects, voidCells, damperCells);
+      }
+    }
+  ];
+
+  function createLevelInstance(levelIndex) {
+    const def = LEVEL_DEFINITIONS[levelIndex % LEVEL_DEFINITIONS.length];
+    const grid = def.buildGrid();
+    const totalPlayable = countPlayableCells(grid);
+    const targetCells = Math.max(12, Math.round(totalPlayable * def.targetRatio));
+
+    return {
+      index: levelIndex,
+      id: def.id,
+      name: def.name,
+      subtitle: def.subtitle,
+      cols: def.cols,
+      rows: def.rows,
+      bpm: def.bpm,
+      targetCells,
+      totalPlayable,
+      exactTargets: def.exactTargets.slice(),
+      damperIntervalBeats: def.damperIntervalBeats,
+      pulseIntervalBeats: def.pulseIntervalBeats,
+      spawnNode: { x: def.spawnNode.x, y: def.spawnNode.y },
+      sweepersConfig: def.sweepers.map((s) => ({ ...s })),
+      pulseEmittersConfig: def.pulseEmitters.map((p) => ({ ...p })),
+      grid
+    };
+  }
+
+  MPP.Levels = {
+    CELL_TYPE,
+    LEVEL_DEFINITIONS,
+    createLevelInstance,
+    countPlayableCells
+  };
+})(window);
