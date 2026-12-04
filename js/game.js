@@ -82,6 +82,11 @@
           completedLevels: [],
           highestUnlockedIndex: 0
         },
+        sessionStats: {
+          totalPlayTime: 0,
+          totalCapturedCells: 0,
+          hazardHits: 0
+        },
         levelCompleteGuardTimer: 0,
         dampersActive: false,
         damperWarning: false,
@@ -366,6 +371,8 @@
         return;
       }
 
+      s.sessionStats.totalPlayTime += dt;
+
       if (s.player.invulnTimer > 0) {
         s.player.invulnTimer = Math.max(0, s.player.invulnTimer - dt);
       }
@@ -492,6 +499,16 @@
       } else if (actionId === "replayLevel") {
         this.loadLevel(s.levelIndex, false);
         this.setPhase("PLAYING");
+      } else if (actionId === "playAgain") {
+        s.sessionStats = { totalPlayTime: 0, totalCapturedCells: 0, hazardHits: 0 };
+        this.loadLevel(0, false);
+        this.setPhase("PLAYING");
+      } else if (actionId === "restartGame") {
+        s.sessionProgress = { completedLevels: [], highestUnlockedIndex: 0 };
+        this.saveSessionProgress();
+        s.sessionStats = { totalPlayTime: 0, totalCapturedCells: 0, hazardHits: 0 };
+        this.loadLevel(0, false);
+        this.setPhase("TITLE");
       } else if (actionId.startsWith("selectLevel:")) {
         const idx = Number(actionId.split(":")[1]);
         this.selectLevel(idx);
@@ -1312,6 +1329,7 @@
 
       s.capturedCount += area;
       s.remainingCells = Math.max(0, s.level.targetCells - s.capturedCount);
+      s.sessionStats.totalCapturedCells += area;
 
       const isExactContract = area === s.currentExactTarget;
       const completedTarget = s.capturedCount === s.level.targetCells;
@@ -1505,7 +1523,17 @@
             true
           ));
 
-      if (traceHits || playerHits) {
+      let multiNodeHits = false;
+      if (s.network.mode === "MULTI_NODE") {
+        for (const n of s.network.nodes) {
+          if (MPP.Collision.isNodeHazardous(grid, n.x, n.y, true)) {
+            multiNodeHits = true;
+            break;
+          }
+        }
+      }
+
+      if (traceHits || playerHits || multiNodeHits) {
         this.handleHazardCollision();
       }
     }
@@ -1530,9 +1558,11 @@
 
       s.activeTrace = [];
       s.autoPath = [];
+      s.network.tracingNodeIndex = null;
       s.combo = 1;
       s.integrity = Math.max(0, s.integrity - 1);
       s.score = Math.max(0, s.score - 100);
+      s.sessionStats.hazardHits += 1;
       s.shakeTime = 0.3;
       s.shakeIntensity = 7;
 
@@ -1541,14 +1571,34 @@
       s.network.invalidMessage = "DAMPER HAZARD HIT (-100 PTS)";
       s.network.invalidGhostTrace = brokenTrace;
       s.network.invalidSegment = null;
-      s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(grid, safePos, s.dampersActive);
+
+      if (s.network.mode === "MULTI_NODE" && s.level.networkConfig) {
+        const initNodes = s.level.networkConfig.initialNodes;
+        for (let i = 0; i < s.network.nodes.length; i++) {
+          const n = s.network.nodes[i];
+          if (MPP.Collision.isNodeHazardous(grid, n.x, n.y, true)) {
+            const fallback = initNodes[i] || safePos;
+            n.x = fallback.x;
+            n.y = fallback.y;
+            n.renderX = fallback.x;
+            n.renderY = fallback.y;
+          }
+        }
+        const activeN = s.network.nodes[s.network.activeNodeIndex];
+        s.player.gridNode = { x: activeN.x, y: activeN.y };
+        s.player.targetNode = { x: activeN.x, y: activeN.y };
+        s.player.renderPos = { x: activeN.x, y: activeN.y };
+        this.refreshMultiNodePreview();
+      } else {
+        s.network.anchorNode = MPP.Collision.findAdjacentSafeNode(grid, safePos, s.dampersActive);
+        s.player.gridNode = { x: safePos.x, y: safePos.y };
+        s.player.targetNode = { x: safePos.x, y: safePos.y };
+        s.player.renderPos = { x: safePos.x, y: safePos.y };
+      }
 
       s.player.moving = false;
       s.player.moveProgress = 0;
       s.player.bufferedDir = null;
-      s.player.gridNode = { x: safePos.x, y: safePos.y };
-      s.player.targetNode = { x: safePos.x, y: safePos.y };
-      s.player.renderPos = { x: safePos.x, y: safePos.y };
       s.player.recoveryTimer = 0.45;
       s.player.invulnTimer = 1.6;
 

@@ -116,7 +116,13 @@
         if (!event.repeat) {
           this.queuedActions.push({ type: "cycleNode", dir: event.shiftKey ? -1 : 1 });
         }
-      } else if (code === "Digit1" || code === "Digit2" || code === "Digit3" || code === "Digit4") {
+      } else if (
+        code === "Digit1" ||
+        code === "Digit2" ||
+        code === "Digit3" ||
+        code === "Digit4" ||
+        code === "Digit5"
+      ) {
         if (!event.repeat) {
           this.queuedActions.push({ type: "selectNode", index: Number(code.slice(5)) - 1 });
         }

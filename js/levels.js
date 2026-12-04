@@ -247,6 +247,82 @@
         ];
         return createGrid(this.cols, this.rows, voidRects, voidCells, damperCells);
       }
+    },
+    {
+      id: 5,
+      name: "Grand Percussion Amphitheater",
+      subtitle: "Final Challenge · 5-Node Network, Tides & Off-Beat Dampeners",
+      cols: 22,
+      rows: 13,
+      bpm: 86,
+      targetCells: 36,
+      exactTargets: [8, 10, 12, 16],
+      damperIntervalBeats: 6,
+      offBeatDampers: {
+        enabled: true,
+        cycleBeats: 6,
+        warningStartBeat: 2.0,
+        activeStartBeat: 3.5,
+        activeEndBeat: 5.5
+      },
+      pulseIntervalBeats: 0,
+      showTutorialHints: false,
+      networkConfig: {
+        nodeCount: 5,
+        initialNodes: [
+          { x: 7, y: 0 },
+          { x: 9, y: 0 },
+          { x: 11, y: 0 },
+          { x: 13, y: 0 },
+          { x: 15, y: 0 }
+        ],
+        connections: [
+          [0, 1],
+          [1, 2],
+          [2, 3],
+          [3, 4]
+        ],
+        defaultActiveIndex: 2,
+        maxSpan: 7
+      },
+      tideConfig: {
+        enabled: true,
+        floodDuration: 6.0,
+        ebbDuration: 6.0,
+        floodDir: { dx: 1, dy: 0, label: "FLOOD → EAST" },
+        ebbDir: { dx: -1, dy: 0, label: "EBB ← WEST" },
+        driftInterval: 2.2,
+        speedBoostWithCurrent: 1.32,
+        speedAgainstCurrent: 0.74,
+        warningSeconds: 1.5
+      },
+      spawnNode: { x: 11, y: 0 },
+      sweepers: [],
+      pulseEmitters: [],
+      buildGrid() {
+        const voidCells = [
+          // Curved amphitheater outer rim corners
+          [0, 0], [1, 0], [2, 0], [0, 1], [1, 1], [0, 2],
+          [19, 0], [20, 0], [21, 0], [20, 1], [21, 1], [21, 2],
+          [0, 10], [0, 11], [1, 11], [0, 12], [1, 12], [2, 12],
+          [21, 10], [20, 11], [21, 11], [19, 12], [20, 12], [21, 12]
+        ];
+        // Three acoustic stone baffles creating multi-path territory channels
+        const voidRects = [
+          { x: 5, y: 5, w: 2, h: 2 },
+          { x: 15, y: 5, w: 2, h: 2 },
+          { x: 10, y: 8, w: 2, h: 2 }
+        ];
+        // Carefully placed off-beat acoustic dampener zones with safe bypass lanes
+        const damperCells = [
+          [5, 3], [6, 3],
+          [15, 3], [16, 3],
+          [10, 4], [11, 4],
+          [6, 9], [7, 9],
+          [14, 9], [15, 9]
+        ];
+        return createGrid(this.cols, this.rows, voidRects, voidCells, damperCells);
+      }
     }
   ];
 
